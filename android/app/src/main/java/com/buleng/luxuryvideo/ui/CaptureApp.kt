@@ -109,8 +109,8 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
         else -> isSystemInDarkTheme()
     }
     val openDownloads = {
-        vm.closeJob()
-        selectedTab = 3
+        if (state.selectedJob == null) selectedTab = 3
+        vm.dismissPreview()
         accountSection = "downloads"
         vm.refreshDownloads()
     }
@@ -132,8 +132,9 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
             vm.loadAdmin(accountSection ?: return@LaunchedEffect)
         }
     }
-    BackHandler(state.selectedJob != null) { vm.closeJob() }
-    BackHandler(state.selectedJob == null && state.session != null && accountSection != null) { accountSection = null }
+    BackHandler(state.selectedJob != null && accountSection != "downloads") { vm.closeJob() }
+    BackHandler(state.session != null && accountSection == "downloads") { vm.dismissPreview(); accountSection = null }
+    BackHandler(state.selectedJob == null && state.session != null && accountSection != null && accountSection != "downloads") { accountSection = null }
     BackHandler(state.selectedJob == null && state.session != null && accountSection == null && selectedTab != 0) { selectedTab = 0 }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
@@ -147,8 +148,8 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
             topBar = {
                 if (!state.initializing && state.session != null) WorkspaceHeader(
                     title = when {
-                        state.selectedJob != null -> "任务详情"
                         accountSection == "downloads" -> "下载管理"
+                        state.selectedJob != null -> "任务详情"
                         accountSection == "providers" -> "转写服务"
                         accountSection == "usage" -> "使用设置"
                         accountSection == "api" -> "API 目录"
@@ -160,18 +161,24 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
                     detail = state.selectedJob != null || accountSection != null,
                     serverOnline = state.serverOnline,
                     dark = dark,
-                    onBack = { if (state.selectedJob != null) vm.closeJob() else accountSection = null },
+                    onBack = {
+                        if (accountSection == "downloads") { vm.dismissPreview(); accountSection = null }
+                        else if (state.selectedJob != null) vm.closeJob()
+                        else accountSection = null
+                    },
                     onToggleTheme = {
                         val preferences = state.preferences
                         vm.savePreferences(preferences.serverUrl, if (dark) "light" else "dark", preferences.motionEnabled, preferences.notificationsEnabled)
                     },
+                    onDownloads = if (state.selectedJob != null && accountSection != "downloads") openDownloads else null,
                     onRefresh = when {
-                        state.selectedJob != null -> ({ vm.openJob(state.selectedJob.id, state.selectedJobAdmin) })
                         accountSection == "downloads" -> vm::refreshDownloads
+                        state.selectedJob != null -> ({ vm.openJob(state.selectedJob.id, state.selectedJobAdmin) })
                         state.session.role == "admin" && accountSection in setOf("providers", "usage", "api") -> ({ accountSection?.let { vm.loadAdmin(it) }; Unit })
                         else -> null
                     },
                     refreshing = when {
+                        accountSection == "downloads" -> false
                         state.selectedJob != null -> state.busy
                         accountSection in setOf("providers", "usage", "api") -> state.adminLoading
                         else -> false
@@ -219,6 +226,7 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
                 val screen = when {
                     state.initializing -> "initializing"
                     state.session == null -> "login"
+                    accountSection == "downloads" -> "account-downloads"
                     state.selectedJob != null -> "job-${state.selectedJob.id}"
                     accountSection != null -> "account-$accountSection"
                     else -> "tab-$selectedTab"
@@ -227,7 +235,9 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
                     when {
                         screen == "initializing" -> StartupScreen()
                         screen == "login" -> LoginScreen(state, vm)
-                        screen.startsWith("job-") -> state.selectedJob?.let { JobDetailScreen(it, state, vm) }
+                        screen.startsWith("job-") -> pageState.SaveableStateProvider("${state.session?.id}-$screen") {
+                            state.selectedJob?.let { JobDetailScreen(it, state, vm) }
+                        }
                         screen == "account-downloads" -> DownloadsScreen(vm)
                         screen == "account-usage" && state.session?.role != "admin" -> PageColumn { AppUsageSettings(state, vm) }
                         screen.startsWith("account-") -> if (state.adminSection == accountSection) AdminPanel(state, vm, showNavigation = false) else LoadingCards()
@@ -258,6 +268,7 @@ private fun WorkspaceHeader(
     onBack: () -> Unit,
     onToggleTheme: () -> Unit,
     onRefresh: (() -> Unit)?,
+    onDownloads: (() -> Unit)?,
     refreshing: Boolean,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -268,6 +279,7 @@ private fun WorkspaceHeader(
             if (detail) ArcoIconButton("back", "返回", onClick = onBack)
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             if (serverOnline == false) Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+            if (onDownloads != null) ArcoIconButton("download", "下载管理", onClick = onDownloads)
             if (onRefresh != null) ArcoIconButton("refresh", "刷新", enabled = !refreshing, onClick = onRefresh)
             else if (!detail) ArcoIconButton(if (dark) "sun" else "moon", if (dark) "切换为浅色主题" else "切换为深色主题", onClick = onToggleTheme)
         }

@@ -11,10 +11,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -31,16 +35,20 @@ var (
 )
 
 type Release struct {
-	ID          string `json:"id"`
-	VersionCode int    `json:"versionCode"`
-	VersionName string `json:"versionName"`
-	Changelog   string `json:"changelog"`
-	ForceUpdate bool   `json:"forceUpdate"`
-	PackageName string `json:"packageName"`
-	Size        int64  `json:"size"`
-	SHA256      string `json:"sha256"`
-	DownloadURL string `json:"downloadUrl"`
-	PublishedAt string `json:"publishedAt"`
+	ID                 string `json:"id"`
+	VersionCode        int    `json:"versionCode"`
+	VersionName        string `json:"versionName"`
+	Changelog          string `json:"changelog"`
+	ForceUpdate        bool   `json:"forceUpdate"`
+	BrowserDownload    bool   `json:"browserDownload"`
+	BrowserDownloadURL string `json:"browserDownloadUrl"`
+	InAppDownloadURL   string `json:"inAppDownloadUrl"`
+	PushDisabled       bool   `json:"pushDisabled"`
+	PackageName        string `json:"packageName"`
+	Size               int64  `json:"size"`
+	SHA256             string `json:"sha256"`
+	DownloadURL        string `json:"downloadUrl"`
+	PublishedAt        string `json:"publishedAt"`
 }
 
 type State struct {
@@ -54,6 +62,15 @@ type DraftInput struct {
 	VersionName string `json:"versionName"`
 	Changelog   string `json:"changelog"`
 	ForceUpdate bool   `json:"forceUpdate"`
+}
+
+type PolicyInput struct {
+	ReleaseID          string  `json:"releaseId"`
+	ForceUpdate        *bool   `json:"forceUpdate"`
+	BrowserDownload    *bool   `json:"browserDownload"`
+	BrowserDownloadURL *string `json:"browserDownloadUrl"`
+	InAppDownloadURL   *string `json:"inAppDownloadUrl"`
+	PushDisabled       *bool   `json:"pushDisabled"`
 }
 
 type Service struct {
@@ -230,7 +247,6 @@ func (s *Service) SaveDraft(ctx context.Context, input DraftInput) (State, error
 			return ErrInput
 		}
 		state.Draft.Changelog = strings.TrimSpace(input.Changelog)
-		state.Draft.ForceUpdate = input.ForceUpdate
 		return nil
 	})
 }
@@ -256,6 +272,20 @@ func (s *Service) Publish(ctx context.Context, draftID string) (State, error) {
 		if err != nil || info.Size() != draft.Size {
 			return ErrInvalidAPK
 		}
+		// Publication preserves the active policy, including when an old draft
+		// contains a previously saved force-update flag.
+		draft.ForceUpdate = false
+		draft.BrowserDownload = false
+		draft.BrowserDownloadURL = ""
+		draft.InAppDownloadURL = ""
+		draft.PushDisabled = false
+		if current := state.Release; current != nil {
+			draft.ForceUpdate = current.ForceUpdate
+			draft.BrowserDownload = current.BrowserDownload
+			draft.BrowserDownloadURL = current.BrowserDownloadURL
+			draft.InAppDownloadURL = current.InAppDownloadURL
+			draft.PushDisabled = current.PushDisabled
+		}
 		draft.PublishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		result, err := tx.ExecContext(ctx, "UPDATE android_release_apks SET published_at=? WHERE id=?", time.Now().UTC().UnixMilli(), draft.ID)
 		if err != nil {
@@ -271,17 +301,105 @@ func (s *Service) Publish(ctx context.Context, draftID string) (State, error) {
 	})
 }
 
-func (s *Service) SetPolicy(ctx context.Context, releaseID string, force bool) (State, error) {
-	if releaseID == "" {
+func (s *Service) SetPolicy(ctx context.Context, input PolicyInput) (State, error) {
+	if input.ReleaseID == "" || (input.ForceUpdate == nil && input.BrowserDownload == nil && input.BrowserDownloadURL == nil && input.InAppDownloadURL == nil && input.PushDisabled == nil) {
 		return State{}, ErrInput
 	}
+	if input.BrowserDownloadURL != nil {
+		value := strings.TrimSpace(*input.BrowserDownloadURL)
+		if !validBrowserDownloadURL(value) {
+			return State{}, ErrInput
+		}
+		input.BrowserDownloadURL = &value
+	}
+	if input.InAppDownloadURL != nil {
+		value := strings.TrimSpace(*input.InAppDownloadURL)
+		if !validBrowserDownloadURL(value) {
+			return State{}, ErrInput
+		}
+		input.InAppDownloadURL = &value
+	}
 	return s.mutate(ctx, func(_ *sql.Tx, state *State) error {
-		if state.Release == nil || state.Release.ID != releaseID {
+		if state.Release == nil || state.Release.ID != input.ReleaseID {
 			return ErrConflict
 		}
-		state.Release.ForceUpdate = force
+		if input.ForceUpdate != nil {
+			state.Release.ForceUpdate = *input.ForceUpdate
+		}
+		if input.BrowserDownload != nil {
+			state.Release.BrowserDownload = *input.BrowserDownload
+		}
+		if input.BrowserDownloadURL != nil {
+			state.Release.BrowserDownloadURL = *input.BrowserDownloadURL
+		}
+		if input.InAppDownloadURL != nil {
+			state.Release.InAppDownloadURL = *input.InAppDownloadURL
+		}
+		if input.PushDisabled != nil {
+			state.Release.PushDisabled = *input.PushDisabled
+		}
 		return nil
 	})
+}
+
+func validBrowserDownloadURL(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > 2048 || !utf8.ValidString(value) || strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+		return false
+	}
+	if strings.ContainsAny(value, "\\<>\"{}|^`") {
+		return false
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.Opaque != "" {
+		return false
+	}
+	// Java URI permits square brackets in the authority/query/fragment, but
+	// requires them to be percent-encoded in the path. Inspect the raw input
+	// so an encoded %5B/%5D remains valid.
+	rawPath := value[strings.Index(value, "://")+3+len(parsed.Host):]
+	if end := strings.IndexAny(rawPath, "?#"); end >= 0 {
+		rawPath = rawPath[:end]
+	}
+	if strings.ContainsAny(rawPath, "[]") {
+		return false
+	}
+	if _, err := url.QueryUnescape(parsed.RawQuery); err != nil {
+		return false
+	}
+	if port := parsed.Port(); port != "" {
+		value, err := strconv.Atoi(port)
+		if err != nil || value < 0 || value > 65535 {
+			return false
+		}
+	} else if strings.HasSuffix(parsed.Host, ":") {
+		return false
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	// Keep browser links compatible with Android's URI host parsing. Domain
+	// names may use their ASCII (punycode) representation without DNS lookups.
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, character := range label {
+			if !(character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' || character >= '0' && character <= '9' || character == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Service) apkPath(id string) string {

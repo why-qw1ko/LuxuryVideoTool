@@ -12,23 +12,59 @@ function adminReleaseStatus(message,failed=false){
   status.classList.toggle('failed',failed);
 }
 
+function adminReleasePolicyValues(release){
+  return {forceUpdate:!!release?.forceUpdate,browserDownload:!!release?.browserDownload,
+    browserDownloadUrl:release?.browserDownloadUrl||'',inAppDownloadUrl:release?.inAppDownloadUrl||'',pushDisabled:!!release?.pushDisabled};
+}
+
+function readAdminReleasePolicy(){
+  return {forceUpdate:$('#admin-release-policy').checked,browserDownload:$('#admin-release-browser').checked,
+    browserDownloadUrl:$('#admin-release-browser-url').value.trim(),inAppDownloadUrl:$('#admin-release-in-app-url').value.trim(),pushDisabled:$('#admin-release-push-disabled').checked};
+}
+
+function adminReleasePolicyChanged(){
+  if(!adminReleaseData.release)return false;
+  const saved=adminReleasePolicyValues(adminReleaseData.release),edited=readAdminReleasePolicy();
+  return Object.keys(saved).some(key=>saved[key]!==edited[key]);
+}
+
+function setAdminReleasePolicyFields(policy){
+  $('#admin-release-policy').checked=policy.forceUpdate;
+  $('#admin-release-browser').checked=policy.browserDownload;
+  $('#admin-release-browser-url').value=policy.browserDownloadUrl;
+  $('#admin-release-in-app-url').value=policy.inAppDownloadUrl;
+  $('#admin-release-push-disabled').checked=policy.pushDisabled;
+}
+
+function validAdminReleaseBrowserURL(value){
+  if(!value)return true;
+  if(value.length>2048||/[\u0000-\u0020\u007f<>"{}|\\^\u0060]/.test(value)||!/^https?:\/\//i.test(value))return false;
+  try{
+    const url=new URL(value);
+    return !!url.hostname&&!url.username&&!url.password&&(url.protocol==='https:'||url.protocol==='http:');
+  }catch{return false}
+}
+
 function syncAdminReleaseControls(){
   const busy=!!adminReleaseOperation;
   const published=adminReleaseData.release,forceUpdate=$('#admin-release-policy').checked;
-  const policyChanged=!!published&&forceUpdate!==!!published.forceUpdate;
+  const policyChanged=adminReleasePolicyChanged(),forceChanged=!!published&&forceUpdate!==!!published.forceUpdate;
+  const policy=readAdminReleasePolicy();
   $('#admin-view-releases').setAttribute('aria-busy',String(busy));
   $('#admin-release-refresh').disabled=busy;
   $('#admin-release-apk').disabled=busy;
   $('#admin-release-upload').disabled=busy||!$('#admin-release-apk').files?.length;
   $('#admin-release-draft-fields').disabled=busy||!adminReleaseData.draft;
-  $('#admin-release-publish').disabled=busy||!adminReleaseData.draft||adminReleaseDirty;
+  $('#admin-release-publish').disabled=busy||!adminReleaseData.draft||adminReleaseDirty||policyChanged;
   $('#admin-release-policy-fields').disabled=busy||!adminReleaseData.release;
   $('#admin-release-policy-save').disabled=busy||!policyChanged;
-  $('#admin-release-policy-label').textContent=!published?'尚未发布安卓版本':policyChanged?`${forceUpdate?'开启':'关闭'}强制更新（待保存）`:published.forceUpdate?'当前已开启强制更新':'当前未开启强制更新';
+  $('#admin-release-policy-label').textContent=!published?'尚未发布安卓版本':forceChanged?`${forceUpdate?'开启':'关闭'}强制更新（待保存）`:published.forceUpdate?'当前已开启强制更新':'当前未开启强制更新';
+  $('#admin-release-browser-label').textContent=!published?'尚未发布安卓版本':`${policy.browserDownload?'仅浏览器下载':'应用内下载，可转浏览器'}${policy.browserDownload!==!!published.browserDownload?'（待保存）':''}`;
+  $('#admin-release-push-label').textContent=!published?'尚未发布安卓版本':`${policy.pushDisabled?'已取消更新推送':'正常推送更新'}${policy.pushDisabled!==!!published.pushDisabled?'（待保存）':''}`;
 }
 
 function restoreAdminReleasePolicy(){
-  $('#admin-release-policy').checked=!!adminReleaseData.release?.forceUpdate;
+  setAdminReleasePolicyFields(adminReleasePolicyValues(adminReleaseData.release));
   syncAdminReleaseControls();
 }
 
@@ -48,7 +84,7 @@ function renderAdminReleases(data){
   const draft=data.draft,published=data.release;
   $('#admin-release-published').innerHTML=published?releaseMetadataHTML(published):'<p class="meta">尚未发布安卓版本。</p>';
   $('#admin-release-published-notes').textContent=published?.changelog||'';
-  $('#admin-release-policy').checked=!!published?.forceUpdate;
+  setAdminReleasePolicyFields(adminReleasePolicyValues(published));
   const download=$('#admin-release-download');
   const path=published?.downloadUrl||'';
   const downloadable=/^\/api\/v1\/app\/android\/releases\/[a-zA-Z0-9_-]+\/apk$/.test(path);
@@ -56,7 +92,6 @@ function renderAdminReleases(data){
   if(downloadable)download.setAttribute('href',path);else download.removeAttribute('href');
   $('#admin-release-draft').innerHTML=draft?releaseMetadataHTML(draft):'<p class="meta">上传 APK 后生成草稿，版本号和包名自动读取。</p>';
   $('#admin-release-changelog').value=draft?.changelog||'';
-  $('#admin-release-force').checked=!!draft?.forceUpdate;
   syncAdminReleaseControls();
 }
 
@@ -141,6 +176,7 @@ async function uploadAdminRelease(){
   if(!/\.apk$/i.test(file.name)||file.size<=0||file.size>androidReleaseMaxBytes){
     adminReleaseStatus('请选择不超过 256 MB 的 APK 文件。',true);return;
   }
+  const pendingPolicy=readAdminReleasePolicy(),keepPolicy=adminReleasePolicyChanged(),policyReleaseID=adminReleaseData.release?.id;
   return runAdminReleaseOperation('正在上传 APK…',async operation=>{
     if(adminReleaseData.draft){
       const accepted=await confirmDialog({title:'替换待发布草稿',message:'上传新 APK 将替换当前草稿及其更新说明。确认继续？',confirmText:'上传并替换',danger:false});
@@ -158,10 +194,12 @@ async function uploadAdminRelease(){
     if(!operation.current())return;
     if(response.status<200||response.status>=300)throw new Error(response.body.error?.message||`上传失败 (${response.status})`);
     renderAdminReleases(response.body);
+    const restoredPolicy=keepPolicy&&response.body.release?.id===policyReleaseID;
+    if(restoredPolicy){setAdminReleasePolicyFields(pendingPolicy);syncAdminReleaseControls()}
     $('#admin-release-apk').value='';
     $('#admin-release-progress').value=100;
     $('#admin-release-progress-text').textContent='APK 校验完成';
-    adminReleaseStatus('APK 已生成草稿。编辑更新说明并保存，然后发布。');
+    adminReleaseStatus(restoredPolicy?'APK 已生成草稿，已保留未保存的更新策略。编辑更新说明，并保存草稿和当前更新策略后发布。':'APK 已生成草稿。编辑更新说明并保存，然后发布。');
   },true);
 }
 
@@ -170,20 +208,26 @@ async function saveAdminReleaseDraft(){
   if(!draft||!adminReleaseDirty)return;
   const notes=$('#admin-release-changelog').value;
   if(notes.length>10000){adminReleaseStatus('更新说明不能超过 10000 个字符。',true);return}
-  const body={draftId:draft.id,versionCode:draft.versionCode,versionName:draft.versionName,changelog:notes,forceUpdate:$('#admin-release-force').checked};
+  const pendingPolicy=readAdminReleasePolicy(),keepPolicy=adminReleasePolicyChanged(),policyReleaseID=adminReleaseData.release?.id;
+  const body={draftId:draft.id,versionCode:draft.versionCode,versionName:draft.versionName,changelog:notes};
   return runAdminReleaseOperation('正在保存草稿…',async operation=>{
     const data=await api(`${androidReleaseBase}/release`,{method:'PUT',body:JSON.stringify(body),signal:operation.controller.signal});
     if(!operation.current())return;
     renderAdminReleases(data);
-    adminReleaseStatus('草稿已保存，可以发布。');
+    const restoredPolicy=keepPolicy&&data.release?.id===policyReleaseID;
+    if(restoredPolicy){setAdminReleasePolicyFields(pendingPolicy);syncAdminReleaseControls()}
+    adminReleaseStatus(restoredPolicy?'草稿已保存，请先保存当前更新策略再发布。':'草稿已保存，可以发布。');
   });
 }
 
 async function publishAdminRelease(){
   const draft=adminReleaseData.draft;
   if(!draft||adminReleaseDirty)return;
+  if(adminReleasePolicyChanged()){adminReleaseStatus('请先保存当前更新策略再发布。',true);return}
+  const policy=adminReleasePolicyValues(adminReleaseData.release);
+  const policySummary=policy.pushDisabled?'当前已取消推送，发布后也不会弹出更新提示。':policy.forceUpdate?'旧版本用户需要更新后继续使用。':'旧版本用户可以取消更新。';
   return runAdminReleaseOperation('等待确认发布…',async operation=>{
-    const accepted=await confirmDialog({title:'发布安卓版本',message:`确认发布 ${draft.versionName}（${draft.versionCode}）？${draft.forceUpdate?'此版本将要求旧版本用户更新后继续使用。':'用户进入应用时将收到可选更新提示。'}`,confirmText:'发布',danger:!!draft.forceUpdate});
+    const accepted=await confirmDialog({title:'发布安卓版本',message:`确认发布 ${draft.versionName}（${draft.versionCode}）？发布后沿用当前更新策略。${policySummary}`,confirmText:'发布',danger:policy.forceUpdate&&!policy.pushDisabled});
     if(!accepted||!operation.current()){
       if(operation.current())adminReleaseStatus('已取消发布。');return;
     }
@@ -196,23 +240,26 @@ async function publishAdminRelease(){
 }
 
 async function saveAdminReleasePolicy(){
-  const release=adminReleaseData.release,forceUpdate=$('#admin-release-policy').checked;
-  if(!release||forceUpdate===!!release.forceUpdate)return;
+  const release=adminReleaseData.release,policy=readAdminReleasePolicy();
+  if(!release||!adminReleasePolicyChanged())return;
+  for(const [label,value] of [['应用内下载直链',policy.inAppDownloadUrl],['浏览器下载链接',policy.browserDownloadUrl]]){
+    if(!validAdminReleaseBrowserURL(value)){adminReleaseStatus(`${label}须为不超过 2048 个字符的有效 HTTP(S) 下载链接，链接中不能包含账号、密码或空白字符。`,true);return}
+  }
   return runAdminReleaseOperation('正在更新发布策略…',async operation=>{
     try{
-      if(forceUpdate){
+      if(policy.forceUpdate&&!policy.pushDisabled&&(!release.forceUpdate||release.pushDisabled)){
         const accepted=await confirmDialog({title:'开启强制更新',message:`旧于 ${release.versionName}（${release.versionCode}）的客户端需要更新后才能继续使用。确认开启？`,confirmText:'开启',danger:true});
         if(!accepted||!operation.current()){
           if(operation.current()){restoreAdminReleasePolicy();adminReleaseStatus('已取消修改发布策略。')}return;
         }
       }
-      const data=await api(`${androidReleaseBase}/policy`,{method:'PUT',body:JSON.stringify({releaseId:release.id,forceUpdate}),signal:operation.controller.signal});
+      const data=await api(`${androidReleaseBase}/policy`,{method:'PUT',body:JSON.stringify({releaseId:release.id,...policy}),signal:operation.controller.signal});
       if(!operation.current())return;
       // 修改现行策略时保留尚未保存的草稿编辑。
-      const dirty=adminReleaseDirty,draftId=adminReleaseData.draft?.id,notes=$('#admin-release-changelog').value,draftForce=$('#admin-release-force').checked;
+      const dirty=adminReleaseDirty,draftId=adminReleaseData.draft?.id,notes=$('#admin-release-changelog').value;
       renderAdminReleases(data);
-      if(dirty&&data.draft?.id===draftId){adminReleaseDirty=true;$('#admin-release-changelog').value=notes;$('#admin-release-force').checked=draftForce}
-      adminReleaseStatus(data.release?.forceUpdate?'已开启当前版本的强制更新。':'已关闭当前版本的强制更新。');
+      if(dirty&&data.draft?.id===draftId){adminReleaseDirty=true;$('#admin-release-changelog').value=notes}
+      adminReleaseStatus(data.release?.pushDisabled?'当前更新策略已保存，已取消更新推送。':'当前更新策略已保存，客户端下次检查时生效。');
     }catch(error){
       if(operation.current())restoreAdminReleasePolicy();
       throw error;
@@ -224,7 +271,7 @@ function bindAdminReleases(){
   $('#admin-release-refresh').addEventListener('click',async()=>{
     if(adminReleaseOperation||!adminReleasesVisible())return;
     const epoch=sessionEpoch;
-    if(adminReleaseDirty&&!(await confirmDialog({title:'重新加载版本信息',message:'重新加载会放弃尚未保存的更新说明和草稿设置。',confirmText:'重新加载',danger:false})))return;
+    if((adminReleaseDirty||adminReleasePolicyChanged())&&!(await confirmDialog({title:'重新加载版本信息',message:'重新加载会放弃尚未保存的更新说明和更新策略。',confirmText:'重新加载',danger:false})))return;
     if(epoch===sessionEpoch&&adminReleasesVisible())void loadAdminReleases();
   });
   $('#admin-release-apk').addEventListener('change',syncAdminReleaseControls);
@@ -232,7 +279,8 @@ function bindAdminReleases(){
   $('#admin-release-draft-form').addEventListener('submit',event=>{event.preventDefault();void saveAdminReleaseDraft()});
   $('#admin-release-publish').addEventListener('click',()=>void publishAdminRelease());
   $('#admin-release-policy-form').addEventListener('submit',event=>{event.preventDefault();void saveAdminReleasePolicy()});
-  $('#admin-release-policy').addEventListener('change',syncAdminReleaseControls);
+  for(const selector of ['#admin-release-policy','#admin-release-browser','#admin-release-push-disabled'])$(selector).addEventListener('change',syncAdminReleaseControls);
+  for(const selector of ['#admin-release-browser-url','#admin-release-in-app-url'])$(selector).addEventListener('input',syncAdminReleaseControls);
   const edit=()=>{
     if(!adminReleaseData.draft||adminReleaseOperation)return;
     adminReleaseDirty=true;
@@ -240,5 +288,4 @@ function bindAdminReleases(){
     adminReleaseStatus('草稿有未保存的修改，请先保存再发布。');
   };
   $('#admin-release-changelog').addEventListener('input',edit);
-  $('#admin-release-force').addEventListener('change',edit);
 }

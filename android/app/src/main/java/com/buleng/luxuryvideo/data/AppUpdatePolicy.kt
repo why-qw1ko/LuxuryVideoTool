@@ -15,7 +15,13 @@ data class AndroidRelease(
     val sha256: String,
     val downloadUrl: String,
     val publishedAt: String,
+    val browserDownload: Boolean = false,
+    val browserDownloadUrl: String = "",
+    val pushDisabled: Boolean = false,
+    val inAppDownloadUrl: String = "",
 ) {
+    fun isUpdateFor(version: Long): Boolean = !pushDisabled && versionCode > version
+
     fun validate(expectedPackage: String) {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "更新包标识不正确。" }
         require(versionCode in 1..2_100_000_000L && versionName.isNotBlank() && versionName.length <= 128) { "新版版本信息不正确。" }
@@ -28,7 +34,35 @@ data class AndroidRelease(
             path.rawAuthority == null && path.rawQuery == null && path.rawFragment == null &&
             path.normalize().rawPath == path.rawPath
         ) { "更新包下载地址不正确。" }
+        if (browserDownloadUrl.isNotEmpty()) appUpdateWebUri(browserDownloadUrl)
+        if (inAppDownloadUrl.isNotEmpty()) appUpdateWebUri(inAppDownloadUrl)
     }
+}
+
+fun appUpdateBrowserUri(server: String, release: AndroidRelease): URI =
+    if (release.browserDownloadUrl.isBlank()) appUpdateDownloadUri(server, release.downloadUrl)
+    else appUpdateWebUri(release.browserDownloadUrl)
+
+fun appUpdateApkUri(server: String, release: AndroidRelease): URI =
+    if (release.inAppDownloadUrl.isBlank()) appUpdateDownloadUri(server, release.downloadUrl)
+    else appUpdateWebUri(release.inAppDownloadUrl)
+
+fun appUpdateRedirectUri(source: URI, location: String): URI {
+    require(location.isNotBlank() && location.length <= 2048 &&
+        location.none { it.isISOControl() || it.isWhitespace() }
+    ) { "更新包重定向地址不正确。" }
+    return appUpdateWebUri(source.resolve(URI(location)).toASCIIString())
+}
+
+private fun appUpdateWebUri(url: String): URI {
+    require(url.toByteArray(Charsets.UTF_8).size <= 2048 &&
+        url.none { it.isISOControl() || it.isWhitespace() }
+    ) { "下载地址不正确。" }
+    val uri = URI(url)
+    require(uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() &&
+        uri.rawUserInfo == null && uri.port in -1..65535 && uri.rawAuthority?.endsWith(":") != true
+    ) { "下载地址必须是有效的 HTTP 或 HTTPS 链接。" }
+    return uri
 }
 
 fun appUpdateDownloadUri(server: String, path: String): URI {

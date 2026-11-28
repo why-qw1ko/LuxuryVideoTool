@@ -39,7 +39,7 @@ const (
 
 var apiCatalog = []apiOperation{
 	{Method: http.MethodGet, Path: "/api/v1/app/android/version", Group: groupReleases, Auth: apiAuthPublic,
-		Summary: "检查安卓最新版本", Details: "公开读取已发布版本及强制更新开关，不包含草稿。"},
+		Summary: "检查安卓最新版本", Details: "公开读取已发布版本及更新策略，不包含草稿；客户端依据 pushDisabled 决定是否显示更新弹窗。"},
 	{Method: http.MethodGet, Path: "/api/v1/app/android/releases/{id}/apk", Group: groupReleases, Auth: apiAuthPublic,
 		Summary: "下载已发布安卓安装包", Details: "公开下载曾发布的不可变 APK，支持 Range 和 HEAD。"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/app/android/release", Group: groupReleases, Auth: apiAuthAdmin,
@@ -47,11 +47,11 @@ var apiCatalog = []apiOperation{
 	{Method: http.MethodPost, Path: "/api/v1/admin/app/android/apk", Group: groupReleases, Auth: apiAuthAdmin,
 		Summary: "上传安卓安装包", Details: "multipart 字段 apk，最大 256 MiB；从 APK 读取包名和版本，上传仅创建草稿。"},
 	{Method: http.MethodPut, Path: "/api/v1/admin/app/android/release", Group: groupReleases, Auth: apiAuthAdmin,
-		Summary: "编辑安卓发布草稿", Details: "提交 draftId、原 APK 的 versionCode/versionName、changelog 和 forceUpdate。"},
+		Summary: "编辑安卓发布草稿", Details: "提交 draftId、原 APK 的 versionCode/versionName 和 changelog；草稿不控制线上更新策略。"},
 	{Method: http.MethodPost, Path: "/api/v1/admin/app/android/publish", Group: groupReleases, Auth: apiAuthAdmin,
-		Summary: "发布安卓新版本", Details: "提交 draftId；版本编号必须递增，同一 APK 可以重新发布说明。"},
+		Summary: "发布安卓新版本", Details: "提交 draftId；版本编号必须递增，同一 APK 可以重新发布说明，发布继承当前线上更新策略。"},
 	{Method: http.MethodPut, Path: "/api/v1/admin/app/android/policy", Group: groupReleases, Auth: apiAuthAdmin,
-		Summary: "切换安卓强制更新", Details: "提交 releaseId 和 forceUpdate，立即修改当前发布策略。"},
+		Summary: "修改安卓更新策略", Details: "提交 releaseId 及 forceUpdate、browserDownload、inAppDownloadUrl、browserDownloadUrl、pushDisabled 中至少一项；未提交字段保持原值。下载链接可留空以使用原安装包地址；应用内直连仍按原 APK 的大小和 SHA-256 校验。"},
 
 	{Method: http.MethodGet, Path: "/health/live", Group: groupHealth, Auth: apiAuthPublic,
 		Summary: "检查进程存活", Details: "返回当前服务版本。"},

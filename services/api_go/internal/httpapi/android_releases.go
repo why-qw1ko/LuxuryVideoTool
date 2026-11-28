@@ -125,20 +125,13 @@ func registerAndroidReleaseRoutes(mux *http.ServeMux, deps Dependencies) {
 		respond(w, r, state, err)
 	})
 	register("PUT /api/v1/admin/app/android/policy", func(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
-		var input struct {
-			ReleaseID   string `json:"releaseId"`
-			ForceUpdate *bool  `json:"forceUpdate"`
-		}
+		var input releases.PolicyInput
 		if err := decodeJSON(w, r, &input); err != nil {
 			return
 		}
-		if input.ForceUpdate == nil {
-			writeAndroidReleaseError(w, r, releases.ErrInput)
-			return
-		}
-		state, err := deps.AndroidReleases.SetPolicy(r.Context(), input.ReleaseID, *input.ForceUpdate)
+		state, err := deps.AndroidReleases.SetPolicy(r.Context(), input)
 		if err == nil {
-			recordAdminAudit(deps.Audit, r, principal.UserID, "admin.android.policy", "android_release", state.Release.ID, map[string]any{"forceUpdate": state.Release.ForceUpdate})
+			recordAdminAudit(deps.Audit, r, principal.UserID, "admin.android.policy", "android_release", state.Release.ID, map[string]any{"forceUpdate": state.Release.ForceUpdate, "browserDownload": state.Release.BrowserDownload, "pushDisabled": state.Release.PushDisabled})
 		}
 		respond(w, r, state, err)
 	})
@@ -160,7 +153,7 @@ func writeAndroidReleaseError(w http.ResponseWriter, r *http.Request, err error)
 	case errors.Is(err, releases.ErrInvalidAPK):
 		writeError(w, r, http.StatusBadRequest, "INVALID_APK", "请选择本应用的完整 APK，包名或版本信息不正确", false)
 	case errors.Is(err, releases.ErrInput):
-		writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "请上传 APK 并填写有效的更新说明，版本信息必须与 APK 一致", false)
+		writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "请核对版本信息和更新策略；下载链接须为有效的 HTTP 或 HTTPS 地址", false)
 	case errors.Is(err, releases.ErrConflict):
 		writeError(w, r, http.StatusConflict, "RELEASE_CHANGED", "版本已被其他操作修改，请重新加载后操作", false)
 	case errors.Is(err, releases.ErrDowngrade):

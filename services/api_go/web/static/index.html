@@ -448,7 +448,15 @@
                 <fieldset id="admin-release-policy-fields" disabled>
                   <label class="release-switch">强制更新<input id="admin-release-policy" type="checkbox" role="switch" aria-describedby="admin-release-policy-label"></label>
                   <p id="admin-release-policy-label" class="meta" aria-live="polite">尚未发布安卓版本</p>
-                  <p class="meta">调整开关后点击“保存当前更新策略”。开启后旧版本用户须更新才能继续使用，关闭后可取消更新；客户端下次启动或手动检查时生效。</p>
+                  <label class="release-switch">浏览器下载<input id="admin-release-browser" type="checkbox" role="switch" aria-describedby="admin-release-browser-label"></label>
+                  <p id="admin-release-browser-label" class="meta" aria-live="polite">尚未发布安卓版本</p>
+                  <label for="admin-release-in-app-url">应用内下载直链<input id="admin-release-in-app-url" type="url" maxlength="2048" placeholder="https://example.com/app.apk" aria-describedby="admin-release-in-app-help"></label>
+                  <p id="admin-release-in-app-help" class="meta">留空使用已上传 APK 的下载链接。自定义直链须指向与已上传安装包完全相同的 APK，应用内下载仍校验文件大小和 SHA-256。</p>
+                  <label for="admin-release-browser-url">浏览器下载链接<input id="admin-release-browser-url" type="url" maxlength="2048" placeholder="https://example.com/app.apk" aria-describedby="admin-release-browser-help"></label>
+                  <p id="admin-release-browser-help" class="meta">留空使用当前 APK 的下载链接。关闭浏览器下载时支持应用内下载安装，并保留浏览器备用入口；开启后仅通过浏览器下载。</p>
+                  <label class="release-switch">取消推送<input id="admin-release-push-disabled" type="checkbox" role="switch" aria-describedby="admin-release-push-label"></label>
+                  <p id="admin-release-push-label" class="meta" aria-live="polite">尚未发布安卓版本</p>
+                  <p class="meta">取消推送开启后，即使版本较旧或强制更新已开启，也不再提示更新。调整后点击“保存当前更新策略”，客户端下次启动或手动检查时生效。</p>
                   <div class="release-actions"><button id="admin-release-policy-save" class="ghost" type="submit" disabled>保存当前更新策略</button></div>
                 </fieldset>
               </form>
@@ -465,8 +473,7 @@
               <form id="admin-release-draft-form" class="release-form">
                 <fieldset id="admin-release-draft-fields" disabled>
                   <label for="admin-release-changelog">更新说明<textarea id="admin-release-changelog" maxlength="10000" rows="6" placeholder="说明此版本的功能变化和问题修复"></textarea></label>
-                  <label class="release-switch">发布后要求旧版本更新<input id="admin-release-force" type="checkbox" role="switch"></label>
-                  <p class="meta">发布时会采用此设置，覆盖当前线上强制更新策略。覆盖升级须使用相同包名和兼容的签名，新安装包的版本编号应递增。</p>
+                  <p class="meta">发布后沿用“当前已发布”中的更新策略；首次发布默认支持应用内下载、关闭强制更新，正常推送。覆盖升级须使用相同包名和兼容的签名，新安装包的版本编号应递增。</p>
                   <div class="release-actions"><button id="admin-release-save" class="ghost" type="submit">保存草稿</button><button id="admin-release-publish" class="btn-primary" type="button" disabled>发布此版本</button></div>
                 </fieldset>
               </form>

@@ -10,7 +10,10 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.buleng.luxuryvideo.data.AndroidRelease
 import com.buleng.luxuryvideo.data.AppVersion
+import com.buleng.luxuryvideo.data.appUpdateApkUri
+import com.buleng.luxuryvideo.data.appUpdateBrowserUri
 import com.buleng.luxuryvideo.data.appUpdateDownloadUri
+import com.buleng.luxuryvideo.data.appUpdateRedirectUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +29,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
 
@@ -40,11 +44,16 @@ data class AppUpdateState(
     val apkReady: Boolean = false,
     val installing: Boolean = false,
     val awaitingInstallPermission: Boolean = false,
+    val browserRequired: Boolean = false,
     val message: String? = null,
     val error: String? = null,
 ) {
-    val forced: Boolean get() = release?.forceUpdate == true && release.versionCode > currentVersion.code
+    val forced: Boolean get() = release?.let { it.forceUpdate && it.isUpdateFor(currentVersion.code) } == true
 }
+
+private class IncompatibleUpdateException(reason: String) : IllegalArgumentException(
+    "$reason 请先通过浏览器下载安装包，再卸载旧应用并安装新版；卸载会清除本机数据。",
+)
 
 class AppUpdateController(context: Context, private val scope: CoroutineScope, initialServer: String) {
     private val context = context.applicationContext
@@ -82,7 +91,7 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
         val cached = runCatching {
             val json = preferences.getString(cacheKey(normalized), null) ?: return@runCatching null
             require(json.length <= 65_536)
-            parseRelease(JSONObject(json)).takeIf { it.versionCode > state.value.currentVersion.code }
+            parseRelease(JSONObject(json)).takeIf { it.isUpdateFor(state.value.currentVersion.code) }
         }.getOrNull()
         mutableState.value = AppUpdateState(state.value.currentVersion, serverUrl = normalized,
             release = cached, visible = cached?.forceUpdate == true)
@@ -107,10 +116,12 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
                 val release = withContext(Dispatchers.IO) { requestRelease(server) }
                 if (requestGeneration != generation) return@launch
                 val previous = state.value.release
-                val newer = release?.takeIf { it.versionCode > state.value.currentVersion.code }
-                val samePackage = previous?.id == newer?.id && previous?.sha256 == newer?.sha256 &&
-                    previous?.versionCode == newer?.versionCode
-                if (!samePackage) {
+                val newer = release?.takeIf { it.isUpdateFor(state.value.currentVersion.code) }
+                val samePackage = previous != null && newer != null && previous.id == newer.id &&
+                    previous.sha256 == newer.sha256 && previous.versionCode == newer.versionCode
+                val keepDownload = newer != null && samePackage && !newer.browserDownload &&
+                    previous?.inAppDownloadUrl == newer.inAppDownloadUrl
+                if (!keepDownload) {
                     downloadRevision++
                     downloadJob?.cancel()
                     installJob?.cancel()
@@ -124,13 +135,14 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
                 mutableState.update {
                     it.copy(
                         release = newer, checking = false,
-                        visible = manual || it.visible || (newer != null &&
-                            (newer.forceUpdate || newer.id != dismissedRelease)),
-                        downloading = samePackage && it.downloading,
-                        downloadedBytes = if (samePackage) it.downloadedBytes else 0,
-                        apkReady = samePackage && it.apkReady,
-                        installing = samePackage && it.installing,
-                        awaitingInstallPermission = samePackage && it.awaitingInstallPermission,
+                        visible = release?.pushDisabled != true && (if (newer == null) manual else
+                            manual || it.visible || newer.forceUpdate || newer.id != dismissedRelease),
+                        downloading = keepDownload && it.downloading,
+                        downloadedBytes = if (keepDownload) it.downloadedBytes else 0,
+                        apkReady = keepDownload && it.apkReady,
+                        installing = keepDownload && it.installing,
+                        awaitingInstallPermission = keepDownload && it.awaitingInstallPermission,
+                        browserRequired = samePackage && it.browserRequired,
                         message = if (newer == null) "当前已是最新版本。" else null,
                         error = null,
                     )
@@ -159,6 +171,7 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
 
     fun download() {
         val release = state.value.release ?: return
+        if (!release.isUpdateFor(state.value.currentVersion.code) || release.browserDownload || state.value.browserRequired) return
         if (downloadJob?.isActive == true || state.value.installing) return
         val server = state.value.serverUrl
         val requestGeneration = generation
@@ -169,7 +182,15 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
                 val apk = withContext(Dispatchers.IO) {
                     check(updateDirectory.isDirectory || updateDirectory.mkdirs()) { "无法创建更新包缓存目录。" }
                     val destination = File(updateDirectory, release.sha256 + ".apk")
-                    if (destination.isFile && runCatching { verifyApk(destination, release) }.isSuccess) destination
+                    val cachedValid = destination.isFile && try {
+                        verifyApk(destination, release)
+                        true
+                    } catch (error: IncompatibleUpdateException) {
+                        throw error
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (cachedValid) destination
                     else {
                         currentCoroutineContext().ensureActive()
                         updateDirectory.listFiles()?.filter {
@@ -187,7 +208,9 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (requestGeneration == generation && requestRevision == downloadRevision && state.value.release?.id == release.id) mutableState.update {
-                    it.copy(downloading = false, apkReady = false, error = readableError(error, "更新包下载失败，请重试。"))
+                    it.copy(downloading = false, apkReady = false,
+                        browserRequired = it.browserRequired || error is IncompatibleUpdateException,
+                        error = readableError(error, "更新包下载失败，请重试。"))
                 }
             }
         }
@@ -195,6 +218,7 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
 
     fun install(activityContext: Context) {
         val release = state.value.release ?: return
+        if (!release.isUpdateFor(state.value.currentVersion.code) || release.browserDownload || state.value.browserRequired) return
         val apk = readyFile
         if (apk == null || !apk.isFile) {
             readyFile = null
@@ -225,9 +249,36 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
                 if (error is CancellationException) throw error
                 if (requestGeneration == generation && requestRevision == downloadRevision && state.value.release?.id == release.id) mutableState.update {
                     it.copy(installing = false, awaitingInstallPermission = false,
+                        apkReady = if (error is IncompatibleUpdateException) false else it.apkReady,
+                        browserRequired = it.browserRequired || error is IncompatibleUpdateException,
                         error = readableError(error, "无法打开系统安装界面，请重试。"))
                 }
             }
+        }
+    }
+
+    fun openBrowser(activityContext: Context) {
+        val current = state.value
+        val release = current.release ?: return
+        if (!release.isUpdateFor(current.currentVersion.code)) return
+        try {
+            val uri = Uri.parse(appUpdateBrowserUri(current.serverUrl, release).toASCIIString())
+            val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE).apply {
+                selector = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activityContext.startActivity(intent)
+            downloadRevision++
+            downloadJob?.cancel()
+            installJob?.cancel()
+            downloadingConnection.getAndSet(null)?.disconnect()
+            readyFile = null
+            mutableState.update { it.copy(downloading = false, downloadedBytes = 0, installing = false,
+                apkReady = false, awaitingInstallPermission = false, error = null,
+                message = if (it.browserRequired) "请在浏览器中下载新版，下载完成后卸载旧应用再安装；卸载会清除本机数据。"
+                    else "已打开浏览器，请下载并安装新版。") }
+        } catch (error: Exception) {
+            mutableState.update { it.copy(error = readableError(error, "无法打开浏览器，请确认已安装浏览器后重试。")) }
         }
     }
 
@@ -273,14 +324,32 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
         val partial = File.createTempFile("update-", ".part", updateDirectory)
         var connection: HttpURLConnection? = null
         try {
-            val downloadConnection = open(server, release.downloadUrl)
-            connection = downloadConnection
-            downloadingConnection.set(downloadConnection)
-            currentCoroutineContext().ensureActive()
-            require(downloadConnection.responseCode == HttpURLConnection.HTTP_OK) { "更新包暂时无法下载，请重新检查更新。" }
+            val startedAt = SystemClock.elapsedRealtime()
+            var target = appUpdateApkUri(server, release)
+            val visited = mutableSetOf<String>()
+            var redirects = 0
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                check(requestGeneration == generation && requestRevision == downloadRevision) { "更新下载已取消。" }
+                require(visited.add(target.normalize().toASCIIString())) { "更新包下载地址存在循环跳转，请联系管理员。" }
+                val candidate = open(target)
+                connection = candidate
+                downloadingConnection.set(candidate)
+                currentCoroutineContext().ensureActive()
+                val status = candidate.responseCode
+                require(SystemClock.elapsedRealtime() - startedAt < 15 * 60_000L) { "更新包下载超时，请重试。" }
+                if (status !in setOf(301, 302, 303, 307, 308)) break
+                require(redirects++ < 5) { "更新包下载跳转过多，请联系管理员。" }
+                val location = candidate.getHeaderField("Location") ?: throw IllegalArgumentException("更新包下载跳转缺少目标地址。")
+                target = appUpdateRedirectUri(target, location)
+                downloadingConnection.compareAndSet(candidate, null)
+                candidate.disconnect()
+                connection = null
+            }
+            val downloadConnection = checkNotNull(connection)
+            require(downloadConnection.responseCode == HttpURLConnection.HTTP_OK) { "更新包暂时无法下载，请重试或使用浏览器更新。" }
             val contentLength = downloadConnection.contentLengthLong
             require(contentLength == -1L || contentLength == release.size) { "更新包大小与发布信息不符。" }
-            val startedAt = SystemClock.elapsedRealtime()
             var received = 0L
             var lastProgressAt = 0L
             downloadConnection.inputStream.use { input ->
@@ -332,7 +401,9 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
         val candidate = manager.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
             ?: throw IllegalArgumentException("更新包不是有效的 Android 安装包。")
         val current = manager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        require(candidate.packageName == context.packageName && candidate.packageName == release.packageName) { "更新包不属于当前应用。" }
+        if (candidate.packageName != context.packageName || candidate.packageName != release.packageName) {
+            throw IncompatibleUpdateException("更新包与当前应用的包名不一致，无法覆盖安装。")
+        }
         require(candidate.longVersionCode == release.versionCode && candidate.versionName.orEmpty() == release.versionName &&
             candidate.longVersionCode > current.longVersionCode) {
             "更新包版本与发布信息不符，请联系管理员。"
@@ -340,7 +411,9 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
         require(candidate.applicationInfo?.minSdkVersion?.let { it <= android.os.Build.VERSION.SDK_INT } == true) {
             "新版暂不支持当前 Android 版本。"
         }
-        require(signaturesCompatible(current, candidate)) { "更新包签名与当前应用不兼容，请联系管理员。" }
+        if (!signaturesCompatible(current, candidate)) {
+            throw IncompatibleUpdateException("更新包签名与当前应用不兼容，无法覆盖安装。")
+        }
     }
 
     private fun signaturesCompatible(current: PackageInfo, candidate: PackageInfo): Boolean {
@@ -355,7 +428,13 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
     }
 
     private fun open(server: String, path: String): HttpURLConnection =
-        (appUpdateDownloadUri(server, path).toURL().openConnection() as HttpURLConnection).apply {
+        open(appUpdateDownloadUri(server, path)).apply {
+            setRequestProperty("X-Platform", "android")
+            setRequestProperty("X-App-Version", state.value.currentVersion.name)
+        }
+
+    private fun open(uri: URI): HttpURLConnection =
+        (uri.toURL().openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false
             connectTimeout = 15_000
@@ -363,8 +442,6 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
             useCaches = false
             setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("Accept-Encoding", "identity")
-            setRequestProperty("X-Platform", "android")
-            setRequestProperty("X-App-Version", state.value.currentVersion.name)
         }
 
     private fun parseRelease(json: JSONObject): AndroidRelease = AndroidRelease(
@@ -378,6 +455,10 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
         sha256 = json.getString("sha256"),
         downloadUrl = json.getString("downloadUrl"),
         publishedAt = json.optString("publishedAt"),
+        browserDownload = json.optBoolean("browserDownload", false),
+        browserDownloadUrl = json.optString("browserDownloadUrl", ""),
+        pushDisabled = json.optBoolean("pushDisabled", false),
+        inAppDownloadUrl = json.optString("inAppDownloadUrl", ""),
     ).also { it.validate(context.packageName) }
 
     private fun releaseJson(release: AndroidRelease): JSONObject = JSONObject()
@@ -385,6 +466,9 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
         .put("changelog", release.changelog).put("forceUpdate", release.forceUpdate)
         .put("packageName", release.packageName).put("size", release.size).put("sha256", release.sha256)
         .put("downloadUrl", release.downloadUrl).put("publishedAt", release.publishedAt)
+        .put("browserDownload", release.browserDownload).put("browserDownloadUrl", release.browserDownloadUrl)
+        .put("pushDisabled", release.pushDisabled)
+        .put("inAppDownloadUrl", release.inAppDownloadUrl)
 
     private fun cacheKey(server: String): String = hex(MessageDigest.getInstance("SHA-256").digest(server.toByteArray(Charsets.UTF_8)))
 

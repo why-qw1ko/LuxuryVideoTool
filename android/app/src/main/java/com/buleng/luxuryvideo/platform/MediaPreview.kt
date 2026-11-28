@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.CancellationSignal
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -108,6 +109,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.ContentDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -208,15 +210,14 @@ fun MediaPreview(event: NativeEvent.Preview, onDismiss: () -> Unit, onRetry: (Na
                     val download = { onDownload(page) }
                     val audio = item.file.mimeType.startsWith("audio/") || item.file.kind == "music"
                     val video = item.file.mimeType.startsWith("video/") || item.file.kind in setOf("video", "animated")
-                    key(item.url, item.headers, attempt) {
+                    key(item.url, item.headers, event.local, attempt) {
                         if (audio || video) {
                             if (index == pager.settledPage) {
                                 PlayerPreview(page, audio, retry, onDismiss, download, fullscreen, !showGalleryNavigation) { fullscreen = !fullscreen }
                             } else {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    if (item.file.thumbnailUrl.isNotBlank()) RemoteImage(item.file.thumbnailUrl, Modifier.fillMaxSize(), item.file.name, contentScale = ContentScale.Fit)
-                                    ArcoIcon(if (audio) "music" else "play", size = 42.dp, tint = Color.White)
-                                }
+                                if (audio) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    ArcoIcon("music", size = 42.dp, tint = Color.White)
+                                } else VideoPoster(page, loading = false)
                             }
                         } else {
                             Column(Modifier.fillMaxSize().statusBarsPadding().then(if (showGalleryNavigation) Modifier else Modifier.navigationBarsPadding())) {
@@ -265,8 +266,8 @@ private fun PreviewTopBar(
                 color = Color.White.copy(alpha = .6f), style = MaterialTheme.typography.labelSmall,
             )
         }
-        PreviewIconButton("refresh", "刷新预览链接", onClick = retry)
-        if (event.file.id.isNotBlank()) PreviewIconButton("download", "下载媒体", enabled = !event.file.isExpired, onClick = onDownload)
+        PreviewIconButton("refresh", if (event.local) "重新加载" else "刷新预览链接", onClick = retry)
+        if (!event.local && event.file.id.isNotBlank()) PreviewIconButton("download", "下载媒体", enabled = !event.file.isExpired, onClick = onDownload)
     }
 }
 
@@ -295,7 +296,8 @@ private fun PreviewControlButton(
 
 @Composable
 private fun ImagePreview(event: NativeEvent.Preview, retry: () -> Unit, modifier: Modifier, active: Boolean, onZoomChanged: (Boolean) -> Unit) {
-    val loader = remember(event.url, event.headers) { PreviewImageLoader(event.url, event.headers) }
+    val context = LocalContext.current
+    val loader = remember(context, event.url, event.headers, event.local) { PreviewImageLoader(context, event.url, event.headers, event.local) }
     var bitmap by remember(loader) { mutableStateOf<Bitmap?>(null) }
     var error by remember(loader) { mutableStateOf<String?>(null) }
     var scale by remember(loader) { mutableFloatStateOf(1f) }
@@ -313,9 +315,9 @@ private fun ImagePreview(event: NativeEvent.Preview, retry: () -> Unit, modifier
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: OutOfMemoryError) {
-            error = "图片超过设备可预览大小，建议下载后查看。"
+            error = if (event.local) "本地图片超过设备可预览大小。" else "图片超过设备可预览大小，建议下载后查看。"
         } catch (failure: Exception) {
-            error = when (failure) {
+            error = if (event.local) (failure as? PreviewFailure)?.message ?: "本地文件不可用，可能已被移除或无权读取，请重新加载。" else when (failure) {
                 is PreviewFailure -> failure.message
                 is SocketTimeoutException -> "图片加载超时，请检查网络后重试。"
                 else -> "暂时无法加载图片，请检查网络或刷新预览链接。"
@@ -352,7 +354,7 @@ private fun ImagePreview(event: NativeEvent.Preview, retry: () -> Unit, modifier
         ) {
             val image = bitmap
             when {
-                error != null -> PreviewError(requireNotNull(error), retry)
+                error != null -> PreviewError(requireNotNull(error), retry, local = event.local)
                 image == null -> CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
                 else -> Image(
                     bitmap = image.asImageBitmap(),
@@ -389,12 +391,12 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
     val context = LocalContext.current
     val motion = LocalMotionEnabled.current
     val owner = remember(context) { context.lifecycleOwner() }
-    val playback = remember(event.url, event.headers, audio) { PreviewPlayback(context, event.url, event.headers, audio) }
+    val playback = remember(event.url, event.headers, audio, event.local) { PreviewPlayback(context, event.url, event.headers, audio, event.local) }
     var seeking by remember(playback) { mutableStateOf(false) }
     var seekFraction by remember(playback) { mutableFloatStateOf(0f) }
-    var controlsShown by remember(playback) { mutableStateOf(true) }
+    var controlsShown by remember(playback) { mutableStateOf(false) }
     var interaction by remember(playback) { mutableIntStateOf(0) }
-    val controlsVisible = audio || controlsShown || !playback.playing || playback.loading || playback.buffering || seeking || playback.error != null
+    val controlsVisible = audio || controlsShown
     val showControls = { controlsShown = true; interaction++ }
 
     DisposableEffect(playback, owner) {
@@ -419,20 +421,26 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
             delay(300)
         }
     }
-    LaunchedEffect(controlsShown, playback.playing, playback.loading, playback.buffering, seeking, interaction) {
-        if (!audio && controlsShown && playback.playing && !playback.loading && !playback.buffering && !seeking) {
+    LaunchedEffect(controlsShown, interaction) {
+        if (!audio && controlsShown) {
             delay(3_000)
             controlsShown = false
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         when {
-            playback.error != null -> PreviewError(requireNotNull(playback.error), retry)
+            playback.error != null -> PreviewError(requireNotNull(playback.error), retry, local = event.local)
             audio -> Box(Modifier.fillMaxSize().padding(bottom = 112.dp), contentAlignment = Alignment.Center) {
                 AudioArtwork(event.file.name, playback.position, playback.duration)
             }
             else -> VideoSurface(playback)
         }
+        AnimatedVisibility(
+            visible = !audio && !playback.hasFirstFrame && playback.error == null,
+            modifier = Modifier.fillMaxSize(),
+            enter = fadeIn(tween(if (motion) 120 else 0)),
+            exit = fadeOut(tween(if (motion) 220 else 0)),
+        ) { VideoPoster(event, loading = true) }
         if (playback.error == null) {
             Box(Modifier.fillMaxSize().pointerInput(playback, controlsVisible) {
                 detectTapGestures(
@@ -444,19 +452,14 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
                 )
             })
         }
-        AnimatedVisibility(
-            visible = controlsVisible,
-            modifier = Modifier.align(Alignment.TopCenter),
-            enter = fadeIn(tween(if (motion) 180 else 0)),
-            exit = fadeOut(tween(if (motion) 180 else 0)),
-        ) {
+        Box(Modifier.align(Alignment.TopCenter)) {
             PreviewTopBar(
                 event, if (audio) "音频预览" else "视频预览", retry, onDismiss,
-                onDownload = { showControls(); onDownload() },
+                onDownload = onDownload,
                 modifier = Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .85f), Color.Transparent))).statusBarsPadding(),
             )
         }
-        if (playback.error == null && (playback.loading || playback.buffering)) {
+        if (playback.error == null && (audio || playback.hasFirstFrame) && (playback.loading || playback.buffering)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator(Modifier.size(34.dp), color = Color.White, strokeWidth = 2.dp)
                 Text(if (playback.loading) "正在加载" else "正在缓冲", color = Color.White.copy(alpha = .75f), style = MaterialTheme.typography.labelMedium)
@@ -480,12 +483,7 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
                 PreviewSeekButton(forward = true, enabled = playback.duration > 0) { playback.seekBy(10_000); showControls() }
             }
         }
-        AnimatedVisibility(
-            visible = controlsVisible && playback.error == null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn(tween(if (motion) 180 else 0)),
-            exit = fadeOut(tween(if (motion) 180 else 0)),
-        ) {
+        Box(Modifier.align(Alignment.BottomCenter)) {
             Column(
                 Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .9f))))
                     .then(if (bottomInsets) Modifier.navigationBarsPadding() else Modifier).padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 18.dp),
@@ -496,12 +494,11 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
                 PlaybackSeekBar(
                     progress = progress,
                     buffered = playback.bufferedFraction,
-                    enabled = playback.ready && playback.duration > 0,
-                    onSeek = { seeking = true; seekFraction = it; showControls() },
+                    enabled = playback.ready && playback.error == null && playback.duration > 0,
+                    onSeek = { seeking = true; seekFraction = it },
                     onSeekFinished = {
                         playback.seekTo((seekFraction * playback.duration).toInt())
                         seeking = false
-                        showControls()
                     },
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -511,9 +508,42 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
                     if (!audio) PreviewIconButton(
                         if (fullscreen) "fullscreen_exit" else "fullscreen",
                         if (fullscreen) "退出全屏" else "全屏播放",
-                        onClick = { showControls(); onToggleFullscreen() },
+                        onClick = onToggleFullscreen,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoPoster(event: NativeEvent.Preview, loading: Boolean) {
+    val thumbnail = event.file.thumbnailUrl
+    var thumbnailFailed by remember(thumbnail) { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF17202D), Color(0xFF0D131D)))),
+        contentAlignment = Alignment.Center,
+    ) {
+        val hasThumbnail = !event.local && thumbnail.isNotBlank() && !thumbnailFailed
+        if (hasThumbnail) {
+            RemoteImage(thumbnail, Modifier.fillMaxSize(), event.file.name, contentScale = ContentScale.Fit,
+                onError = { thumbnailFailed = true }, maxDimension = 1200)
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .18f)))
+        }
+        Column(
+            Modifier.padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!hasThumbnail) {
+                ArcoIcon("video", size = 42.dp, tint = Color.White.copy(alpha = .65f))
+                Text(event.file.name.ifBlank { "视频预览" }, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = .7f))
+            }
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(28.dp), color = Color.White.copy(alpha = .85f), strokeWidth = 2.dp)
+                Text("正在准备画面…", color = Color.White.copy(alpha = .75f), style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -608,7 +638,9 @@ private fun VideoSurface(playback: PreviewPlayback) {
                 }
 
                 override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
-                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+                    output?.takeIf { it.texture === texture }?.let(playback::onVideoTextureUpdated)
+                }
 
                 override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
                     val previous = output
@@ -635,9 +667,31 @@ private class PreviewVideoOutput(val texture: SurfaceTexture) {
     private var viewDestroyed = false
     private var playerDetached = false
     private var released = false
+    private var firstFrameReported = false
+    private var textureUpdated = false
+    private var firstFramePublished = false
 
     val canAttach: Boolean
         get() = synchronized(this) { !viewDestroyed && !released && surface.isValid }
+
+    val hasRenderedFrame: Boolean
+        get() = synchronized(this) { !viewDestroyed && !released && firstFrameReported && textureUpdated }
+
+    val needsFrameConfirmation: Boolean
+        get() = synchronized(this) { !viewDestroyed && !released && !firstFramePublished }
+
+    @Synchronized
+    fun claimFirstFrame(): Boolean {
+        if (!hasRenderedFrame || firstFramePublished) return false
+        firstFramePublished = true
+        return true
+    }
+
+    @Synchronized
+    fun onFirstFrameRendered() { firstFrameReported = true }
+
+    @Synchronized
+    fun onTextureUpdated() { textureUpdated = true }
 
     @Synchronized
     fun onViewDestroyed() {
@@ -689,15 +743,15 @@ private fun AudioArtwork(name: String, position: Int, duration: Int) {
 }
 
 @Composable
-private fun PreviewError(message: String, retry: () -> Unit) {
+private fun PreviewError(message: String, retry: () -> Unit, local: Boolean = false) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("暂时无法预览", color = Color.White, style = MaterialTheme.typography.titleLarge)
+        Text(if (local) "本地文件暂时无法预览" else "暂时无法预览", color = Color.White, style = MaterialTheme.typography.titleLarge)
         Text(message, textAlign = TextAlign.Center, color = Color.White.copy(alpha = .65f), style = MaterialTheme.typography.bodyMedium)
         Box(
             Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary)
                 .clickable(role = Role.Button, onClick = retry).padding(horizontal = 18.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center,
-        ) { Text("刷新链接重试", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge) }
+        ) { Text(if (local) "重新加载" else "刷新链接重试", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge) }
     }
 }
 
@@ -707,7 +761,10 @@ private class PreviewPlayback(
     private val url: String,
     private val headers: Map<String, String>,
     private val audio: Boolean,
+    private val local: Boolean,
 ) {
+    var hasFirstFrame by mutableStateOf(false)
+        private set
     var loading by mutableStateOf(true)
         private set
     var buffering by mutableStateOf(false)
@@ -732,7 +789,7 @@ private class PreviewPlayback(
     private val worker = Handler(workerThread.looper)
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
-    private var videoOutput: PreviewVideoOutput? = null
+    @Volatile private var videoOutput: PreviewVideoOutput? = null
     private var prepared = false
     private var mediaDuration = 0
     private var mediaPosition = 0
@@ -744,8 +801,9 @@ private class PreviewPlayback(
     fun load() = dispatch {
         if (player != null) return@dispatch
         try {
-            previewUri(url)
-            val dataSourceFactory = DataSource.Factory { PreviewHttpDataSource(url, headers) }
+            if (local) localPreviewUri(url) else previewUri(url)
+            val dataSourceFactory = if (local) DataSource.Factory { PreviewContentDataSource(context.applicationContext) }
+                else DataSource.Factory { PreviewHttpDataSource(url, headers) }
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(3_000, 15_000, 500, 1_000)
                 .setTargetBufferBytes(8 * 1024 * 1024)
@@ -765,6 +823,12 @@ private class PreviewPlayback(
             current.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) { syncState(current) }
                 override fun onIsPlayingChanged(isPlaying: Boolean) { syncState(current) }
+                override fun onRenderedFirstFrame() {
+                    val renderedOutput = videoOutput ?: return
+                    if (closed || player !== current || !renderedOutput.canAttach) return
+                    renderedOutput.onFirstFrameRendered()
+                    publishFirstFrame(renderedOutput)
+                }
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (closed || player !== current) return
                     publish {
@@ -807,6 +871,18 @@ private class PreviewPlayback(
         }
     }
 
+    fun onVideoTextureUpdated(output: PreviewVideoOutput) {
+        if (closed || !output.canAttach) return
+        output.onTextureUpdated()
+        if (!output.needsFrameConfirmation) return
+        dispatch { if (videoOutput === output) publishFirstFrame(output) }
+    }
+
+    private fun publishFirstFrame(output: PreviewVideoOutput) {
+        if (!output.claimFirstFrame()) return
+        publish { if (videoOutput === output && output.hasRenderedFrame) hasFirstFrame = true }
+    }
+
     fun attachVideoOutput(output: PreviewVideoOutput) {
         if (!worker.post {
             if (closed || !output.canAttach) {
@@ -817,6 +893,7 @@ private class PreviewPlayback(
             try {
                 player?.setVideoSurface(output.surface)
                 videoOutput = output
+                if (previous !== output) publish { if (videoOutput === output) hasFirstFrame = false }
                 previous?.onPlayerDetached()
                 if (foreground && playWhenReady) startPlayback()
             } catch (_: Exception) {
@@ -840,6 +917,7 @@ private class PreviewPlayback(
                     fail("视频画面已关闭，请刷新链接重试。")
                 }
                 videoOutput = null
+                publish { if (videoOutput == null) hasFirstFrame = false }
             }
             output.onPlayerDetached()
         }) output.onPlayerDetached()
@@ -908,7 +986,8 @@ private class PreviewPlayback(
         playWhenReady = false
         runCatching { player?.pause() }
         publish {
-            error = message
+            error = if (local) "本地文件不可用或格式不受支持，请重新加载。" else message
+            hasFirstFrame = false
             ready = false
             loading = false
             buffering = false
@@ -926,6 +1005,16 @@ private class PreviewPlayback(
 
     private fun publish(action: () -> Unit) {
         if (!closed) main.post { if (!closed) action() }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class PreviewContentDataSource(private val source: ContentDataSource) : DataSource by source {
+    constructor(context: Context) : this(ContentDataSource(context))
+
+    override fun open(dataSpec: DataSpec): Long {
+        localPreviewUri(dataSpec.uri.toString())
+        return source.open(dataSpec)
     }
 }
 
@@ -1054,13 +1143,22 @@ private class PreviewHttpDataSource(
     }
 }
 
-private class PreviewImageLoader(private val url: String, private val headers: Map<String, String>) {
+private class PreviewImageLoader(
+    context: Context,
+    private val url: String,
+    private val headers: Map<String, String>,
+    private val local: Boolean,
+) {
+    private val resolver = context.applicationContext.contentResolver
+    private val cancellation = CancellationSignal()
     private val lock = Any()
     private var connection: HttpURLConnection? = null
+    private var localInput: InputStream? = null
     private var bitmap: Bitmap? = null
     private var closed = false
 
     suspend fun load(): Bitmap {
+        if (local) return loadLocal()
         val initial = previewUri(url)
         var target = initial
         repeat(6) { redirects ->
@@ -1094,41 +1192,7 @@ private class PreviewImageLoader(private val url: String, private val headers: M
                     else "服务器暂时无法提供图片，请稍后重试。",
                 )
                 if (current.contentLengthLong > MAX_IMAGE_BYTES) throw PreviewFailure("图片超过 24 MB，建议下载后查看原图。")
-                val bytes = current.inputStream.use { input ->
-                    val output = ByteArrayOutputStream()
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var total = 0
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val count = input.read(buffer)
-                        if (count == -1) break
-                        total += count
-                        if (total > MAX_IMAGE_BYTES) throw PreviewFailure("图片超过 24 MB，建议下载后查看原图。")
-                        output.write(buffer, 0, count)
-                    }
-                    output.toByteArray()
-                }
-                currentCoroutineContext().ensureActive()
-                val decoded = try {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-                        var sample = 1
-                        val width = info.size.width.toLong()
-                        val height = info.size.height.toLong()
-                        while ((width / sample) * (height / sample) > 6_000_000L || maxOf(width, height) / sample > 4096L) sample *= 2
-                        decoder.setTargetSampleSize(sample)
-                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    }
-                } catch (_: OutOfMemoryError) {
-                    throw PreviewFailure("图片超过设备可预览大小，建议下载后查看。")
-                }
-                synchronized(lock) {
-                    if (closed) {
-                        decoded.recycle()
-                        throw CancellationException("预览已关闭")
-                    }
-                    bitmap = decoded
-                }
-                return decoded
+                return decode(current.inputStream.use { readBytes(it) })
             } finally {
                 synchronized(lock) { if (connection === current) connection = null }
                 current.disconnect()
@@ -1137,18 +1201,99 @@ private class PreviewImageLoader(private val url: String, private val headers: M
         throw PreviewFailure("图片地址不可用，请刷新链接重试。")
     }
 
-    fun close() = synchronized(lock) {
-        closed = true
-        connection?.disconnect()
-        connection = null
-        // 已交给 Compose 的位图可能仍由渲染线程引用，交给 GC 回收。
-        bitmap = null
+    private suspend fun loadLocal(): Bitmap {
+        currentCoroutineContext().ensureActive()
+        val uri = localPreviewUri(url)
+        val descriptor = resolver.openAssetFileDescriptor(uri, "r", cancellation)
+            ?: throw PreviewFailure("本地文件不可用，可能已被移除或无权读取，请重新加载。")
+        return descriptor.use { asset ->
+            if (asset.length > MAX_IMAGE_BYTES) throw imageSizeFailure()
+            val input = asset.createInputStream()
+            synchronized(lock) {
+                if (closed) {
+                    input.close()
+                    throw CancellationException("预览已关闭")
+                }
+                localInput = input
+            }
+            try {
+                decode(input.use { readBytes(it) })
+            } finally {
+                synchronized(lock) { if (localInput === input) localInput = null }
+            }
+        }
+    }
+
+    private suspend fun readBytes(input: InputStream): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var total = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val count = input.read(buffer)
+            if (count == -1) break
+            total += count
+            if (total > MAX_IMAGE_BYTES) throw imageSizeFailure()
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray()
+    }
+
+    private suspend fun decode(bytes: ByteArray): Bitmap {
+        currentCoroutineContext().ensureActive()
+        val decoded = try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                var sample = 1
+                val width = info.size.width.toLong()
+                val height = info.size.height.toLong()
+                while ((width / sample) * (height / sample) > 6_000_000L || maxOf(width, height) / sample > 4096L) sample *= 2
+                decoder.setTargetSampleSize(sample)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } catch (_: OutOfMemoryError) {
+            throw PreviewFailure(if (local) "本地图片超过设备可预览大小。" else "图片超过设备可预览大小，建议下载后查看。")
+        }
+        synchronized(lock) {
+            if (closed) {
+                decoded.recycle()
+                throw CancellationException("预览已关闭")
+            }
+            bitmap = decoded
+        }
+        return decoded
+    }
+
+    private fun imageSizeFailure() = PreviewFailure(
+        if (local) "本地图片超过 24 MB，无法预览。" else "图片超过 24 MB，建议下载后查看原图。",
+    )
+
+    fun close() {
+        val resources = synchronized(lock) {
+            closed = true
+            val current = connection to localInput
+            connection = null
+            localInput = null
+            // 已交给 Compose 的位图可能仍由渲染线程引用，交给 GC 回收。
+            bitmap = null
+            current
+        }
+        runCatching { cancellation.cancel() }
+        resources.first?.disconnect()
+        runCatching { resources.second?.close() }
     }
 
     private companion object { const val MAX_IMAGE_BYTES = 24 * 1024 * 1024 }
 }
 
 private class PreviewFailure(message: String) : IOException(message)
+
+private fun localPreviewUri(value: String): Uri {
+    val uri = Uri.parse(value)
+    if (!uri.scheme.equals("content", true) || uri.authority.isNullOrBlank() || uri.userInfo != null) {
+        throw PreviewFailure("本地文件地址不可用，请重新加载。")
+    }
+    return uri
+}
 
 private fun previewUri(value: String): URI {
     val uri = try { URI(value) } catch (_: Exception) { throw PreviewFailure("预览地址格式不正确，请刷新链接重试。") }

@@ -108,10 +108,17 @@ class MainActivity : ComponentActivity() {
                         event,
                         onDismiss = { preview = null; viewModel.dismissPreview() },
                         onRetry = { active ->
-                            if (event.gallery.isNotEmpty()) viewModel.previewGallery(active.gallery.map { it.file }, active.galleryIndex)
+                            if (active.local) active.downloadId?.let(viewModel::previewDownload)
+                            else if (active.gallery.isNotEmpty()) viewModel.previewGallery(active.gallery.map { it.file }, active.galleryIndex)
                             else viewModel.preview(active.file, refreshMusic = active.file.kind == "music")
                         },
-                        onDownload = { active -> preview = null; viewModel.dismissPreview(); viewModel.download(active.file, state.selectedJobAdmin) },
+                        onDownload = { active ->
+                            if (!active.local) {
+                                preview = null
+                                viewModel.dismissPreview()
+                                viewModel.download(active.file, state.selectedJobAdmin)
+                            }
+                        },
                     )
                 }
                 if (updatePromptActive) AppUpdateDialog(updateState, viewModel.appUpdates)

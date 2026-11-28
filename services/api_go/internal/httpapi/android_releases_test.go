@@ -194,18 +194,63 @@ func TestAndroidReleaseHTTPFlow(t *testing.T) {
 	request("PUT", adminPath+"/release", bad, adminToken, 400)
 	input.Changelog = strings.Repeat("修复与优化", 1600)
 	request("PUT", adminPath+"/release", input, adminToken, 200)
+	// A draft saved by the old service may still contain forceUpdate=true.
+	legacyDraftState, err := store.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDraftState.Draft.ForceUpdate = true
+	legacyPayload, err := json.Marshal(legacyDraftState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE android_release_state SET payload=? WHERE id=1", string(legacyPayload)); err != nil {
+		t.Fatal(err)
+	}
 	request("POST", adminPath+"/publish", map[string]any{"draftId": "old-draft"}, adminToken, 409)
 	request("POST", adminPath+"/publish", map[string]any{"draftId": draft.ID}, adminToken, 200)
 	public := request("GET", "/api/v1/app/android/version", nil, "", 200)
-	if !strings.Contains(public.Body.String(), `"forceUpdate":true`) || strings.Contains(public.Body.String(), `"draft"`) {
+	if !strings.Contains(public.Body.String(), `"forceUpdate":false`) || strings.Contains(public.Body.String(), `"draft"`) {
 		t.Fatal("public release wrong")
 	}
 	request("PUT", adminPath+"/policy", map[string]any{"releaseId": "old-release", "forceUpdate": false}, adminToken, 409)
 	request("PUT", adminPath+"/policy", map[string]any{"releaseId": draft.ID}, adminToken, 400)
 	request("PUT", adminPath+"/policy", map[string]any{"releaseId": draft.ID, "forceUpdate": false}, adminToken, 200)
 	state, err = store.State(ctx)
-	if err != nil || state.Release.ForceUpdate || !state.Draft.ForceUpdate {
-		t.Fatalf("policy did not stay separate from draft: %+v %v", state, err)
+	if err != nil || state.Release.ForceUpdate || state.Draft.ForceUpdate {
+		t.Fatalf("legacy draft policy changed the published policy: %+v %v", state, err)
+	}
+	const browserURL = "https://downloads.example/app.apk?channel=android#download"
+	const inAppURL = "https://cdn.example/direct/app.apk?channel=android"
+	request("PUT", adminPath+"/policy", map[string]any{"releaseId": draft.ID, "forceUpdate": true, "browserDownload": true, "browserDownloadUrl": browserURL, "inAppDownloadUrl": inAppURL, "pushDisabled": true}, adminToken, 200)
+	public = request("GET", "/api/v1/app/android/version", nil, "", 200)
+	if !strings.Contains(public.Body.String(), `"pushDisabled":true`) || !strings.Contains(public.Body.String(), draft.ID) || public.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("cancelled push policy was not exposed to clients")
+	}
+	request("GET", draft.DownloadURL, nil, "", 200)
+	adminState := request("GET", adminPath+"/release", nil, adminToken, 200)
+	if !strings.Contains(adminState.Body.String(), `"pushDisabled":true`) || !strings.Contains(adminState.Body.String(), browserURL) || !strings.Contains(adminState.Body.String(), inAppURL) {
+		t.Fatal("cancelled release policy disappeared from admin state")
+	}
+	// Older admin clients send only forceUpdate; preserve every other policy.
+	request("PUT", adminPath+"/policy", map[string]any{"releaseId": draft.ID, "forceUpdate": false}, adminToken, 200)
+	state, err = store.State(ctx)
+	if err != nil || state.Release.ForceUpdate || !state.Release.BrowserDownload || state.Release.BrowserDownloadURL != browserURL || state.Release.InAppDownloadURL != inAppURL || !state.Release.PushDisabled {
+		t.Fatalf("partial policy overwrote unrelated settings: %+v %v", state.Release, err)
+	}
+	for _, link := range []string{"javascript:alert(1)", "/relative.apk", "//downloads.example/app.apk", "https://user:password@downloads.example/app.apk", "https://downloads.example/with space.apk", "https://downloads.example/\n.apk", "https://-invalid.example/app.apk", "https://downloads.example/{app}.apk", "https://downloads.example/[app].apk", "https://downloads.example/a|b.apk", "https://downloads.example/a^b.apk", "https://downloads.example/a`b.apk", "https://downloads.example/a\"b.apk", "https://downloads.example/app.apk?file=%ZZ", "https://downloads.example:65536/app.apk", "https://127.0.0.1:99999/app.apk", "https://downloads.example/" + strings.Repeat("x", 2048)} {
+		for _, field := range []string{"browserDownloadUrl", "inAppDownloadUrl"} {
+			request("PUT", adminPath+"/policy", map[string]any{"releaseId": draft.ID, "forceUpdate": true, field: link}, adminToken, 400)
+		}
+	}
+	state, err = store.State(ctx)
+	if err != nil || state.Release.ForceUpdate || state.Release.BrowserDownloadURL != browserURL || state.Release.InAppDownloadURL != inAppURL {
+		t.Fatal("invalid policy was partially saved")
+	}
+	request("PUT", adminPath+"/policy", map[string]any{"releaseId": draft.ID, "pushDisabled": false}, adminToken, 200)
+	public = request("GET", "/api/v1/app/android/version", nil, "", 200)
+	if !strings.Contains(public.Body.String(), `"browserDownload":true`) || !strings.Contains(public.Body.String(), browserURL) || !strings.Contains(public.Body.String(), inAppURL) || !strings.Contains(public.Body.String(), draft.ID) {
+		t.Fatal("re-enabled push did not expose its complete policy")
 	}
 	download := request("GET", draft.DownloadURL, nil, "", 200)
 	if !bytes.Equal(download.Body.Bytes(), apk) || download.Header().Get("ETag") != `"`+draft.SHA256+`"` {
@@ -234,7 +279,7 @@ func TestAndroidReleaseHTTPFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded, err := restarted.State(ctx)
-	if err != nil || loaded.Release.ID != draft.ID || loaded.Release.ForceUpdate || loaded.Draft.Changelog != input.Changelog {
+	if err != nil || loaded.Release.ID != draft.ID || loaded.Release.ForceUpdate || !loaded.Release.BrowserDownload || loaded.Release.BrowserDownloadURL != browserURL || loaded.Release.InAppDownloadURL != inAppURL || loaded.Release.PushDisabled || loaded.Draft.Changelog != input.Changelog {
 		t.Fatal("release state lost after restart")
 	}
 	// Replacing unpublished drafts cleans their files; old published downloads remain valid.
@@ -246,7 +291,16 @@ func TestAndroidReleaseHTTPFlow(t *testing.T) {
 	}
 	request("POST", adminPath+"/publish", map[string]any{"draftId": firstDraftID}, adminToken, 409)
 	request("GET", draft.DownloadURL, nil, "", 200)
+	request("PUT", adminPath+"/policy", map[string]any{"releaseId": draft.ID, "forceUpdate": true, "pushDisabled": true}, adminToken, 200)
 	request("POST", adminPath+"/publish", map[string]any{"draftId": next.Draft.ID}, adminToken, 200)
+	state, err = store.State(ctx)
+	if err != nil || !state.Release.ForceUpdate || !state.Release.BrowserDownload || state.Release.BrowserDownloadURL != browserURL || state.Release.InAppDownloadURL != inAppURL || !state.Release.PushDisabled {
+		t.Fatalf("new publication reset the active policy: %+v %v", state.Release, err)
+	}
+	public = request("GET", "/api/v1/app/android/version", nil, "", 200)
+	if !strings.Contains(public.Body.String(), `"pushDisabled":true`) || !strings.Contains(public.Body.String(), next.Draft.ID) {
+		t.Fatal("publication lost the cancelled-push policy")
+	}
 	old := upload(apk, 200)
 	request("POST", adminPath+"/publish", map[string]any{"draftId": old.Draft.ID}, adminToken, 409)
 	// A different APK with the current version code cannot replace an installed release.
@@ -345,5 +399,43 @@ func TestStatusRecorderPreservesUploadReadDeadline(t *testing.T) {
 	deadline := time.Now().Add(time.Minute)
 	if err := http.NewResponseController(wrapped).SetReadDeadline(deadline); err != nil || !underlying.deadline.Equal(deadline) {
 		t.Fatalf("read deadline not propagated: %v", err)
+	}
+}
+
+func TestAndroidLegacyReleasePolicyDefaults(t *testing.T) {
+	ctx := context.Background()
+	_, db, closeDB := testAuthService(t)
+	t.Cleanup(closeDB)
+	root := t.TempDir()
+	store, err := releases.New(db, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Persist exactly the pre-policy JSON shape: no new policy fields or schema migration.
+	legacy := `{"release":{"id":"legacy-release","versionCode":2,"versionName":"1.1","forceUpdate":true,"downloadUrl":"/api/v1/app/android/releases/legacy-release/apk"},"draft":null}`
+	if _, err := db.ExecContext(ctx, "INSERT INTO android_release_state(id,payload) VALUES(1,?)", legacy); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.State(ctx)
+	if err != nil || state.Release == nil || !state.Release.ForceUpdate || state.Release.BrowserDownload || state.Release.PushDisabled || state.Release.BrowserDownloadURL != "" || state.Release.InAppDownloadURL != "" {
+		t.Fatalf("legacy defaults lost the original release: %+v %v", state, err)
+	}
+	handler := New(Dependencies{AndroidReleases: store})
+	response := performJSON(handler, "GET", "/api/v1/app/android/version", nil, "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"forceUpdate":true`) || !strings.Contains(response.Body.String(), "legacy-release") {
+		t.Fatal("legacy published release unavailable")
+	}
+	disabled := true
+	if _, err := store.SetPolicy(ctx, releases.PolicyInput{ReleaseID: "legacy-release", PushDisabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := releases.New(db, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restartedHandler := New(Dependencies{AndroidReleases: restarted})
+	response = performJSON(restartedHandler, "GET", "/api/v1/app/android/version", nil, "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"pushDisabled":true`) || !strings.Contains(response.Body.String(), "legacy-release") {
+		t.Fatal("cancelled legacy push was not persisted")
 	}
 }

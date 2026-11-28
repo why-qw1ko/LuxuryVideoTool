@@ -1,6 +1,7 @@
 package com.buleng.luxuryvideo
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.buleng.luxuryvideo.data.ApiException
@@ -51,6 +52,8 @@ sealed interface NativeEvent {
         val sessionEpoch: Long = -1,
         val detailVersion: Long = -1,
         val requestId: Long = -1,
+        val local: Boolean = false,
+        val downloadId: Long? = null,
     ) : NativeEvent
     data object RequestNotifications : NativeEvent
 }
@@ -807,6 +810,47 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun previewDownload(id: Long) {
+        val ownerId = state.value.session?.id ?: return
+        val server = state.value.preferences.serverUrl.trimEnd('/')
+        val currentEpoch = epoch
+        val generation = detailGeneration
+        val requestId = ++previewGeneration
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val record = systemDownloads.list(ownerId, server).find { it.id == id }
+                        ?: error("下载记录已不存在，请刷新下载列表。")
+                    check(record.completed && record.ownerId == ownerId && record.serverUrl.trimEnd('/') == server) {
+                        "文件尚未下载完成或不属于当前账号。"
+                    }
+                    val mime = record.mimeType.substringBefore(';').trim().lowercase()
+                    val kind = when {
+                        mime.startsWith("image/") -> "image"
+                        mime.startsWith("video/") -> "video"
+                        mime.startsWith("audio/") -> "music"
+                        else -> error("该文件类型不支持应用内预览。")
+                    }
+                    check(!record.source.archive) { "压缩包请使用文件管理器打开。" }
+                    val uri = Uri.parse(record.localUri)
+                    check(uri.scheme == "content" && !uri.authority.isNullOrBlank()) { "本地文件已不可用。" }
+                    getApplication<Application>().contentResolver.openFileDescriptor(uri, "r")?.use { }
+                        ?: error("文件已被移除或无法读取。")
+                    JobFile("", kind, record.name, mime, record.totalBytes.coerceAtLeast(0), previewUrl = uri.toString())
+                }
+                if (currentEpoch != epoch || generation != detailGeneration || requestId != previewGeneration ||
+                    state.value.session?.id != ownerId || state.value.preferences.serverUrl.trimEnd('/') != server) return@launch
+                nativeEvents.send(NativeEvent.Preview(file, file.previewUrl, sessionEpoch = currentEpoch,
+                    detailVersion = generation, requestId = requestId, local = true, downloadId = id))
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (currentEpoch == epoch && generation == detailGeneration && requestId == previewGeneration) {
+                    showError(if (error is java.io.IOException || error is SecurityException) "本地文件已被移除或无法读取，请重新下载。" else friendlyError(error))
+                }
+            }
+        }
+    }
+
     fun dismissPreview() { previewGeneration++ }
 
     fun isPreviewSessionCurrent(event: NativeEvent.Preview): Boolean = state.value.session != null &&
@@ -864,13 +908,14 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun resolvePreview(file: JobFile, admin: Boolean): PreviewItem {
         check(!file.isExpired) { "服务器媒体已过期，请重新创建下载任务。" }
+        val resolvedFile = if (file.thumbnailUrl.isNotBlank()) file.copy(thumbnailUrl = runCatching { api.absoluteUrl(file.thumbnailUrl) }.getOrDefault("")) else file
         if (file.previewUrl.isNotBlank()) return PreviewItem(
-            file, api.absoluteUrl(file.previewUrl),
+            resolvedFile, api.absoluteUrl(file.previewUrl),
             if (file.kind == "music" && file.id.isBlank()) mapOf("Referer" to "https://www.douyin.com/") else emptyMap(),
         )
         check(file.id.isNotBlank()) { "媒体暂时无法预览，请刷新任务后重试。" }
         val (url, headers) = api.prepareSystemDownload("/api/v1/${if (admin) "admin/" else ""}files/${encode(file.id)}")
-        return PreviewItem(file, url, headers)
+        return PreviewItem(resolvedFile, url, headers)
     }
 
     fun previewUrl(url: String, mimeType: String = "image/jpeg", name: String = "媒体预览") {

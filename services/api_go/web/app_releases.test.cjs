@@ -38,7 +38,7 @@ function harness(data = {draft, release}) {
   const context = vm.createContext({
     $: node, adminOpen: true, adminCurrentView: 'releases', sessionEpoch: 1,
     session: {accessToken: 'token-1', user: {id: 'admin-1', role: 'admin'}},
-    AbortController, setTimeout, clearTimeout, XMLHttpRequest: TestXHR, FormData: TestFormData,
+    AbortController, URL, setTimeout, clearTimeout, XMLHttpRequest: TestXHR, FormData: TestFormData,
     esc: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     fmtDate: String, show(selector, visible) { node(selector).visible = visible; },
     confirmDialog(options) { confirmations.push(options); return context.confirmed; },
@@ -51,9 +51,8 @@ function harness(data = {draft, release}) {
   context.renderAdminReleases(data);
   return {
     context, node, requests, confirmations, uploads,
-    edit(notes, force = false) {
+    edit(notes) {
       node('#admin-release-changelog').value = notes;
-      node('#admin-release-force').checked = force;
       node('#admin-release-changelog').listeners.input();
     },
     selectFile(file) { node('#admin-release-apk').files = [file]; node('#admin-release-apk').listeners.change(); },
@@ -68,6 +67,8 @@ test('后台发版入口与独立资源连接，版本身份只读且文案安�
   assert.match(html, /href="\/css\/app-releases\.css"/);
   assert.match(app, /name==='releases'.*loadAdminReleases/);
   assert.doesNotMatch(html, /<input[^>]+name="version(?:Code|Name)"/);
+  assert.doesNotMatch(html, /admin-release-force|发布后要求旧版本更新/);
+  for (const id of ['admin-release-policy', 'admin-release-browser', 'admin-release-browser-url', 'admin-release-in-app-url', 'admin-release-push-disabled']) assert.match(html, new RegExp(`id="${id}"`));
   const h = harness({draft: {...draft, versionName: '<img src=x>'}, release});
   assert.match(h.node('#admin-release-draft').innerHTML, /&lt;img src=x>/);
   assert.equal(h.node('#admin-release-download').attributes.href, release.downloadUrl);
@@ -86,7 +87,7 @@ test('修改草稿后必须先保存，保存携带所编辑的包身份且请�
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].url, '/api/v1/admin/app/android/release');
   assert.deepEqual(JSON.parse(h.requests[0].options.body), {
-    draftId: draft.id, versionCode: 3, versionName: '1.2', changelog: '新的更新说明', forceUpdate: true,
+    draftId: draft.id, versionCode: 3, versionName: '1.2', changelog: '新的更新说明',
   });
   h.requests[0].resolve({draft: {...draft, changelog: '新的更新说明', forceUpdate: true}, release});
   await saving;
@@ -100,7 +101,8 @@ test('发布确认只发送审核过的草稿ID，重复点击不会重复发布
   await tick();
   await h.context.publishAdminRelease();
   assert.equal(h.confirmations.length, 1);
-  assert.equal(h.confirmations[0].danger, true);
+  assert.equal(h.confirmations[0].danger, false);
+  assert.match(h.confirmations[0].message, /沿用当前更新策略/);
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].url, '/api/v1/admin/app/android/publish');
   assert.deepEqual(JSON.parse(h.requests[0].options.body), {draftId: draft.id});
@@ -143,11 +145,10 @@ test('当前强制策略独立保存，不丢同一草稿尚未保存的编辑',
   const saving = h.context.saveAdminReleasePolicy();
   await tick();
   assert.equal(h.confirmations.length, 1);
-  assert.deepEqual(JSON.parse(h.requests[0].options.body), {releaseId: release.id, forceUpdate: true});
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {releaseId: release.id, forceUpdate: true, browserDownload: false, browserDownloadUrl: '', inAppDownloadUrl: '', pushDisabled: false});
   h.requests[0].resolve({draft, release: {...release, forceUpdate: true}});
   await saving;
   assert.equal(h.node('#admin-release-changelog').value, '未保存说明');
-  assert.equal(h.node('#admin-release-force').checked, true);
   assert.equal(h.node('#admin-release-publish').disabled, true);
   assert.equal(h.node('#admin-release-policy').checked, true);
   assert.equal(h.node('#admin-release-policy-label').textContent, '当前已开启强制更新');
@@ -189,8 +190,7 @@ test('开关保存失败恢复最后确认的线上状态并保留草稿编辑',
     assert.equal(h.node('#admin-release-policy-label').textContent, originalForce ? '当前已开启强制更新' : '当前未开启强制更新');
     assert.equal(h.node('#admin-release-policy-save').disabled, true);
     assert.equal(h.node('#admin-release-changelog').value, '保留未保存说明');
-    assert.equal(h.node('#admin-release-force').checked, true);
-    assert.match(h.node('#admin-release-status').textContent, /策略保存失败/);
+      assert.match(h.node('#admin-release-status').textContent, /策略保存失败/);
   }
 });
 
@@ -218,7 +218,6 @@ test('另一管理员替换草稿时不会把旧包的未保存说明套到新�
   h.requests[0].resolve({draft: {...draft, id: 'other-draft', changelog: '新包说明'}, release: {...release, forceUpdate: true}});
   await saving;
   assert.equal(h.node('#admin-release-changelog').value, '新包说明');
-  assert.equal(h.node('#admin-release-force').checked, false);
   assert.equal(h.node('#admin-release-publish').disabled, false);
 });
 
@@ -308,4 +307,303 @@ test('上传中离开取消请求，失败或草稿冲突保留编辑供重试',
   assert.equal(h.node('#admin-release-changelog').value, '需要保留的编辑');
   assert.equal(h.node('#admin-release-publish').disabled, true);
   assert.match(h.node('#admin-release-status').textContent, /重新加载/);
+});
+
+
+test('旧发布响应缺少新策略字段时保持应用内下载、空链接和正常推送', () => {
+  const h = harness();
+  assert.equal(h.node('#admin-release-browser').checked, false);
+  assert.equal(h.node('#admin-release-browser-url').value, '');
+  assert.equal(h.node('#admin-release-push-disabled').checked, false);
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+  assert.match(h.node('#admin-release-browser-label').textContent, /应用内下载/);
+  assert.match(h.node('#admin-release-push-label').textContent, /正常推送/);
+});
+
+test('三项开关与浏览器链接统一保存，取消推送优先且保留草稿编辑', async () => {
+  const h = harness();
+  h.edit('保留草稿说明');
+  h.node('#admin-release-policy').checked = true;
+  h.node('#admin-release-browser').checked = true;
+  h.node('#admin-release-browser-url').value = '  https://downloads.example/app.apk?v=3  ';
+  h.node('#admin-release-push-disabled').checked = true;
+  h.node('#admin-release-browser-url').listeners.input();
+  assert.equal(h.node('#admin-release-policy-save').disabled, false);
+  assert.match(h.node('#admin-release-browser-label').textContent, /待保存/);
+  assert.match(h.node('#admin-release-push-label').textContent, /待保存/);
+  const saving = h.context.saveAdminReleasePolicy();
+  assert.equal(h.confirmations.length, 0);
+  const policy = {forceUpdate: true, browserDownload: true, browserDownloadUrl: 'https://downloads.example/app.apk?v=3', inAppDownloadUrl: '', pushDisabled: true};
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {releaseId: release.id, ...policy});
+  h.requests[0].resolve({draft, release: {...release, ...policy}});
+  await saving;
+  assert.equal(h.node('#admin-release-browser').checked, true);
+  assert.equal(h.node('#admin-release-browser-url').value, policy.browserDownloadUrl);
+  assert.equal(h.node('#admin-release-push-disabled').checked, true);
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+  assert.equal(h.node('#admin-release-changelog').value, '保留草稿说明');
+  assert.equal(h.node('#admin-release-publish').disabled, true);
+  assert.match(h.node('#admin-release-status').textContent, /取消更新推送/);
+  assert.equal(h.node('#admin-release-download').attributes.href, release.downloadUrl);
+});
+
+test('只修改浏览器链接也可保存，失败恢复所有已保存策略', async () => {
+  const saved = {...release, browserDownload: true, browserDownloadUrl: 'https://old.example/app.apk', pushDisabled: true};
+  const h = harness({draft, release: saved});
+  h.node('#admin-release-browser-url').value = 'https://new.example/app.apk';
+  h.node('#admin-release-browser-url').listeners.input();
+  assert.equal(h.node('#admin-release-policy-save').disabled, false);
+  h.node('#admin-release-browser').checked = false;
+  h.node('#admin-release-push-disabled').checked = false;
+  const saving = h.context.saveAdminReleasePolicy();
+  h.requests[0].reject(new Error('链接保存失败'));
+  await saving;
+  assert.equal(h.node('#admin-release-browser').checked, true);
+  assert.equal(h.node('#admin-release-browser-url').value, saved.browserDownloadUrl);
+  assert.equal(h.node('#admin-release-push-disabled').checked, true);
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+});
+
+test('清空浏览器链接可恢复使用原 APK，空白不构成策略变化', async () => {
+  const h = harness({draft, release: {...release, browserDownloadUrl: 'https://old.example/app.apk'}});
+  h.node('#admin-release-browser-url').value = '   ';
+  h.node('#admin-release-browser-url').listeners.input();
+  const saving = h.context.saveAdminReleasePolicy();
+  assert.equal(JSON.parse(h.requests[0].options.body).browserDownloadUrl, '');
+  h.requests[0].resolve({draft, release});
+  await saving;
+  h.node('#admin-release-browser-url').value = '   ';
+  h.node('#admin-release-browser-url').listeners.input();
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+});
+
+test('浏览器链接拒绝非HTTP(S)、缺主机、凭据、控制字符及超长输入', async () => {
+  for (const value of ['javascript:alert(1)', '//example.com/app.apk', 'file:///tmp/app.apk', 'https://',
+    'https://user:password@example.com/app.apk', 'https://example.com/a b.apk', 'https://example.com/a\nb.apk',
+    'https://example.com/\\app.apk', 'https://example.com/' + 'a'.repeat(2048)]) {
+    const h = harness();
+    h.node('#admin-release-browser-url').value = value;
+    await h.context.saveAdminReleasePolicy();
+    assert.equal(h.requests.length, 0, value);
+    assert.equal(h.confirmations.length, 0, value);
+    assert.match(h.node('#admin-release-status').textContent, /有效 HTTP\(S\)/);
+  }
+});
+
+test('取消开启强制策略会恢复全部编辑，恢复已取消的强制推送需要确认', async () => {
+  const h = harness({draft, release: {...release, forceUpdate: true, pushDisabled: true}});
+  h.node('#admin-release-push-disabled').checked = false;
+  h.node('#admin-release-browser').checked = true;
+  h.node('#admin-release-browser-url').value = 'https://downloads.example/app.apk';
+  h.context.confirmed = false;
+  await h.context.saveAdminReleasePolicy();
+  assert.equal(h.confirmations.length, 1);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.node('#admin-release-policy').checked, true);
+  assert.equal(h.node('#admin-release-push-disabled').checked, true);
+  assert.equal(h.node('#admin-release-browser').checked, false);
+  assert.equal(h.node('#admin-release-browser-url').value, '');
+});
+
+test('发布继承线上策略，遗留草稿强制字段不影响发布确认', async () => {
+  for (const pushDisabled of [false, true]) {
+    const h = harness({draft: {...draft, forceUpdate: false}, release: {...release, forceUpdate: true, pushDisabled}});
+    const publishing = h.context.publishAdminRelease();
+    await tick();
+    assert.equal(h.confirmations[0].danger, !pushDisabled);
+    assert.match(h.confirmations[0].message, pushDisabled ? /不会弹出更新提示/ : /需要更新后继续使用/);
+    h.requests[0].resolve({draft, release: {...draft, forceUpdate: true, pushDisabled}});
+    await publishing;
+  }
+});
+
+test('保存草稿不会提交或覆盖线上策略，未保存策略需先保存再发布', async () => {
+  const h = harness();
+  h.edit('新说明');
+  h.node('#admin-release-browser').checked = true;
+  h.node('#admin-release-browser-url').value = 'https://downloads.example/app.apk';
+  h.node('#admin-release-browser').listeners.change();
+  const saving = h.context.saveAdminReleaseDraft();
+  const body = JSON.parse(h.requests[0].options.body);
+  assert.equal(Object.hasOwn(body, 'forceUpdate'), false);
+  assert.equal(Object.hasOwn(body, 'browserDownload'), false);
+  assert.equal(Object.hasOwn(body, 'browserDownloadUrl'), false);
+  h.requests[0].resolve({draft: {...draft, changelog: '新说明'}, release});
+  await saving;
+  assert.equal(h.node('#admin-release-browser').checked, true);
+  assert.equal(h.node('#admin-release-browser-url').value, 'https://downloads.example/app.apk');
+  assert.equal(h.node('#admin-release-policy-save').disabled, false);
+  assert.equal(h.node('#admin-release-publish').disabled, true);
+  await h.context.publishAdminRelease();
+  assert.equal(h.requests.length, 1);
+  assert.match(h.node('#admin-release-status').textContent, /请先保存当前更新策略/);
+});
+
+test('旧策略成功响应不能覆盖新页面的三个开关和浏览器链接', async () => {
+  const h = harness();
+  h.node('#admin-release-browser').checked = true;
+  const saving = h.context.saveAdminReleasePolicy();
+  h.context.resetAdminReleases();
+  h.context.sessionEpoch++;
+  const next = {...release, id: 'release-new', forceUpdate: true, browserDownload: false,
+    browserDownloadUrl: 'https://new.example/app.apk', pushDisabled: true};
+  h.context.renderAdminReleases({draft, release: next});
+  h.requests[0].resolve({draft, release: {...release, browserDownload: true}});
+  await saving;
+  assert.equal(h.node('#admin-release-policy').checked, true);
+  assert.equal(h.node('#admin-release-browser').checked, false);
+  assert.equal(h.node('#admin-release-browser-url').value, next.browserDownloadUrl);
+  assert.equal(h.node('#admin-release-push-disabled').checked, true);
+});
+
+
+test('保存草稿遇到线上版本已变化，不把旧版的未保存策略套给新版本', async () => {
+  const h = harness();
+  h.edit('草稿说明');
+  h.node('#admin-release-browser').checked = true;
+  h.node('#admin-release-browser-url').value = 'https://old-policy.example/app.apk';
+  const saving = h.context.saveAdminReleaseDraft();
+  const next = {...release, id: 'release-new', browserDownloadUrl: 'https://new-policy.example/app.apk', pushDisabled: true};
+  h.requests[0].resolve({draft, release: next});
+  await saving;
+  assert.equal(h.node('#admin-release-browser').checked, false);
+  assert.equal(h.node('#admin-release-browser-url').value, next.browserDownloadUrl);
+  assert.equal(h.node('#admin-release-push-disabled').checked, true);
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+});
+
+
+test('旧包缺少应用内直链时留空，当前和草稿均展示上传 APK 大小', () => {
+  const h = harness();
+  assert.equal(h.node('#admin-release-in-app-url').value, '');
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+  assert.match(h.node('#admin-release-published').innerHTML, /1\.0 MB/);
+  assert.match(h.node('#admin-release-draft').innerHTML, /1\.0 MB/);
+});
+
+test('应用内下载直链可独立保存并修剪两端空白，清空后恢复上传包地址', async () => {
+  const h = harness();
+  const directURL = 'https://cdn.example/app.apk?v=3';
+  h.node('#admin-release-in-app-url').value = `  ${directURL}  `;
+  h.node('#admin-release-in-app-url').listeners.input();
+  assert.equal(h.node('#admin-release-policy-save').disabled, false);
+  const saving = h.context.saveAdminReleasePolicy();
+  assert.equal(h.confirmations.length, 0);
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {releaseId: release.id, forceUpdate: false,
+    browserDownload: false, browserDownloadUrl: '', inAppDownloadUrl: directURL, pushDisabled: false});
+  h.requests[0].resolve({draft, release: {...release, inAppDownloadUrl: directURL}});
+  await saving;
+  assert.equal(h.node('#admin-release-in-app-url').value, directURL);
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+  assert.equal(h.node('#admin-release-download').attributes.href, release.downloadUrl);
+  h.node('#admin-release-in-app-url').value = '';
+  const clearing = h.context.saveAdminReleasePolicy();
+  assert.equal(JSON.parse(h.requests[1].options.body).inAppDownloadUrl, '');
+  h.requests[1].resolve({draft, release});
+  await clearing;
+  assert.equal(h.node('#admin-release-in-app-url').value, '');
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+});
+
+test('应用内直链保存失败恢复已保存地址并保留草稿编辑', async () => {
+  const directURL = 'https://cdn.example/original.apk';
+  const h = harness({draft, release: {...release, inAppDownloadUrl: directURL}});
+  h.edit('保留草稿说明');
+  h.node('#admin-release-in-app-url').value = 'https://cdn.example/replacement.apk';
+  const saving = h.context.saveAdminReleasePolicy();
+  h.requests[0].reject(new Error('直链保存失败'));
+  await saving;
+  assert.equal(h.node('#admin-release-in-app-url').value, directURL);
+  assert.equal(h.node('#admin-release-changelog').value, '保留草稿说明');
+  assert.equal(h.node('#admin-release-policy-save').disabled, true);
+});
+
+test('应用内直链与浏览器链接采用相同校验，拒绝无效链接且不发请求', async () => {
+  for (const value of ['javascript:alert(1)', '//example.com/app.apk', 'file:///tmp/app.apk', 'https://',
+    'https://user:password@example.com/app.apk', 'https://example.com/a b.apk', 'https://example.com/a\nb.apk',
+    'https://example.com/\\app.apk', 'https://example.com/' + 'a'.repeat(2048)]) {
+    const h = harness();
+    h.node('#admin-release-in-app-url').value = value;
+    await h.context.saveAdminReleasePolicy();
+    assert.equal(h.requests.length, 0, value);
+    assert.equal(h.confirmations.length, 0, value);
+    assert.match(h.node('#admin-release-status').textContent, /应用内下载直链.*有效 HTTP\(S\)/);
+  }
+  const h = harness();
+  assert.equal(h.context.validAdminReleaseBrowserURL('http://cdn.example/app.apk'), true);
+  assert.equal(h.context.validAdminReleaseBrowserURL('https://cdn.example/app.apk?version=3'), true);
+});
+
+test('保存草稿保留同版本的应用内直链编辑，新线上版本不会套用旧地址', async () => {
+  for (const changed of [false, true]) {
+    const h = harness();
+    h.edit('新说明');
+    h.node('#admin-release-in-app-url').value = 'https://edited.example/app.apk';
+    const saving = h.context.saveAdminReleaseDraft();
+    const next = changed ? {...release, id: 'release-new', inAppDownloadUrl: 'https://new.example/app.apk'} : release;
+    h.requests[0].resolve({draft, release: next});
+    await saving;
+    assert.equal(h.node('#admin-release-in-app-url').value, changed ? next.inAppDownloadUrl : 'https://edited.example/app.apk');
+    assert.equal(h.node('#admin-release-policy-save').disabled, changed);
+  }
+});
+
+test('旧应用内直链响应不能覆盖新页面地址，取消开启强制更新恢复已保存直链', async () => {
+  const h = harness({draft, release: {...release, inAppDownloadUrl: 'https://saved.example/app.apk'}});
+  h.node('#admin-release-in-app-url').value = 'https://edited.example/app.apk';
+  const saving = h.context.saveAdminReleasePolicy();
+  h.context.resetAdminReleases();
+  h.context.sessionEpoch++;
+  h.context.renderAdminReleases({draft, release: {...release, id: 'release-new', inAppDownloadUrl: 'https://new.example/app.apk'}});
+  h.requests[0].resolve({draft, release: {...release, inAppDownloadUrl: 'https://edited.example/app.apk'}});
+  await saving;
+  assert.equal(h.node('#admin-release-in-app-url').value, 'https://new.example/app.apk');
+  h.node('#admin-release-in-app-url').value = 'https://cancelled.example/app.apk';
+  h.node('#admin-release-policy').checked = true;
+  h.context.confirmed = false;
+  await h.context.saveAdminReleasePolicy();
+  assert.equal(h.node('#admin-release-in-app-url').value, 'https://new.example/app.apk');
+  assert.equal(h.requests.length, 1);
+});
+
+
+test('两个下载链接拒绝Java URI不接受的原始字符，允许正确百分号编码', async () => {
+  for (const selector of ['#admin-release-in-app-url', '#admin-release-browser-url']) {
+    for (const code of [60, 62, 34, 123, 125, 124, 92, 94, 96]) {
+      const h = harness();
+      const value = `https://cdn.example/app${String.fromCharCode(code)}1.apk`;
+      h.node(selector).value = value;
+      await h.context.saveAdminReleasePolicy();
+      assert.equal(h.requests.length, 0, value);
+      assert.match(h.node('#admin-release-status').textContent, /有效 HTTP\(S\)/);
+    }
+  }
+  const h = harness();
+  for (const value of ['https://cdn.example/app%7B1%7D.apk', 'https://cdn.example/app.apk?filter=%7B%22v%22%3A1%7D',
+    'https://[::1]/app.apk']) assert.equal(h.context.validAdminReleaseBrowserURL(value), true, value);
+});
+
+test('上传APK保留同线上版本的未保存策略，线上版本变更时采用新版本策略', async () => {
+  for (const changed of [false, true]) {
+    const h = harness({draft: null, release});
+    h.node('#admin-release-policy').checked = true;
+    h.node('#admin-release-browser').checked = true;
+    h.node('#admin-release-push-disabled').checked = true;
+    h.node('#admin-release-in-app-url').value = 'https://edited.example/direct.apk';
+    h.node('#admin-release-browser-url').value = 'https://edited.example/browser';
+    h.selectFile({name: 'app.apk', size: 1024});
+    const uploading = h.context.uploadAdminRelease();
+    const next = changed ? {...release, id: 'release-new', inAppDownloadUrl: 'https://new.example/direct.apk',
+      browserDownloadUrl: 'https://new.example/browser'} : release;
+    h.uploads[0].respond(200, {draft, release: next});
+    await uploading;
+    assert.equal(h.node('#admin-release-policy').checked, !changed);
+    assert.equal(h.node('#admin-release-browser').checked, !changed);
+    assert.equal(h.node('#admin-release-push-disabled').checked, !changed);
+    assert.equal(h.node('#admin-release-in-app-url').value, changed ? next.inAppDownloadUrl : 'https://edited.example/direct.apk');
+    assert.equal(h.node('#admin-release-browser-url').value, changed ? next.browserDownloadUrl : 'https://edited.example/browser');
+    assert.equal(h.node('#admin-release-policy-save').disabled, changed);
+    assert.equal(h.node('#admin-release-publish').disabled, !changed);
+    if (!changed) assert.match(h.node('#admin-release-status').textContent, /已保留未保存的更新策略/);
+  }
 });
