@@ -226,7 +226,7 @@
           <form id="admin-jobs-form" class="admin-filter" role="search" aria-label="筛选任务">
             <div class="search-wrap">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="admin-jobs-q" type="search" autocomplete="off" aria-label="搜索全部任务" placeholder="搜索标题 / 作者 / 链接">
+              <input id="admin-jobs-q" type="search" autocomplete="off" aria-label="搜索全部任务" placeholder="搜索任务编号 / 标题 / 作者 / 链接">
             </div>
             <select id="admin-jobs-status" aria-label="筛选任务状态">
               <option value="">全部状态</option>
@@ -485,7 +485,7 @@
         <section id="admin-view-release-history" class="admin-view admin-list-page panel hidden" aria-labelledby="admin-release-history-heading" aria-busy="false">
           <div class="admin-head">
             <div><h2 id="admin-release-history-heading" tabindex="-1">版本历史</h2><p class="meta">查看每次发布的版本信息与更新日志。</p></div>
-            <button id="admin-release-history-refresh" class="ghost" type="button">刷新</button>
+            <div class="release-history-toolbar"><div class="release-history-view-switch" role="group" aria-label="版本历史展示方式"><button id="admin-release-history-view-list" class="ghost is-active" type="button" aria-pressed="true">列表</button><button id="admin-release-history-view-timeline" class="ghost" type="button" aria-pressed="false">时间轴 Timeline</button></div><button id="admin-release-history-refresh" class="ghost" type="button">刷新</button></div>
           </div>
           <div class="release-history-feedback">
             <p id="admin-release-history-status" class="meta" role="status" aria-live="polite"></p>

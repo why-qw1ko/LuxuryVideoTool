@@ -107,9 +107,14 @@ func jobListFilter(input ListInput, withOwner bool) (string, []any) {
 		args = append(args, input.Action)
 	}
 	if input.Query != "" {
-		where = append(where, "(j.input_text LIKE ? ESCAPE '\\' OR w.title LIKE ? ESCAPE '\\' OR w.author_name LIKE ? ESCAPE '\\')")
+		searchClause := "j.input_text LIKE ? ESCAPE '\\' OR w.title LIKE ? ESCAPE '\\' OR w.author_name LIKE ? ESCAPE '\\'"
 		like := "%" + escapeLike(input.Query) + "%"
 		args = append(args, like, like, like)
+		if withOwner {
+			searchClause += " OR j.id LIKE ? ESCAPE '\\'"
+			args = append(args, like)
+		}
+		where = append(where, "("+searchClause+")")
 	}
 	return strings.Join(where, " AND "), args
 }

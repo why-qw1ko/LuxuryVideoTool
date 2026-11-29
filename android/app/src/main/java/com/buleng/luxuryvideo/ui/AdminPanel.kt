@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -459,7 +460,7 @@ private fun AdminJobs(state: CaptureUiState, vm: CaptureViewModel, confirm: (Adm
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         item { Box(Modifier.padding(bottom = 12.dp)) { AdminToolbar("全部任务", "$total 个任务") { load(state.adminPage) } } }
         item {
-            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(bottom = 8.dp), label = { Text("搜索作品标题或作者") }, singleLine = true, shape = RoundedCornerShape(12.dp), trailingIcon = { TextButton(enabled = !locked, onClick = { load() }) { Text("搜索") } })
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(bottom = 8.dp), label = { Text("搜索任务编号、标题、作者或链接") }, singleLine = true, shape = RoundedCornerShape(12.dp), trailingIcon = { TextButton(enabled = !locked, onClick = { load() }) { Text("搜索") } })
         }
         item {
             Row(Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -506,10 +507,22 @@ private fun AdminJobs(state: CaptureUiState, vm: CaptureViewModel, confirm: (Adm
                     }
                     Row(
                         Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !locked || !selecting) {
-                                if (selecting) selected = if (chosen) selected - id else selected + id
-                                else vm.openJob(id, admin = true)
-                            }.padding(6.dp),
+                            .combinedClickable(
+                                enabled = !locked || !selecting,
+                                onClick = {
+                                    if (selecting) selected = if (chosen) selected - id else selected + id
+                                    else vm.openJob(id, admin = true)
+                                },
+                                onLongClickLabel = if (!locked && !selecting) "删除任务" else null,
+                                onLongClick = if (locked || selecting) null else ({
+                                    menu = false
+                                    if (adminJobAllows(jobStatus, "delete")) {
+                                        confirm(AdminConfirmation("删除任务？", "任务记录及其服务器文件将被永久删除，已下载到手机的文件会保留。", { vm.jobAction(id, "delete", admin = true) }, true))
+                                    } else {
+                                        confirm(AdminConfirmation("任务仍在处理中", "请先取消处理，再删除任务。是否进入任务详情？", { vm.openJob(id, admin = true) }))
+                                    }
+                                }),
+                            ).padding(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

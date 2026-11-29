@@ -84,6 +84,23 @@ func registerAndroidReleaseRoutes(mux *http.ServeMux, deps Dependencies) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": history.Items, "total": history.Total, "page": history.Page, "pageSize": history.PageSize, "requestId": RequestID(r.Context())})
 	})
+	register("DELETE /api/v1/admin/app/android/history/{id}", func(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id < 1 {
+			writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "发布记录编号须为正整数", false)
+			return
+		}
+		if err := deps.AndroidReleases.DeleteHistory(r.Context(), id); err != nil {
+			if errors.Is(err, releases.ErrNotFound) {
+				writeError(w, r, http.StatusNotFound, "RELEASE_HISTORY_NOT_FOUND", "发布记录不存在或已被删除", false)
+				return
+			}
+			writeAndroidReleaseError(w, r, err)
+			return
+		}
+		recordAdminAudit(deps.Audit, r, principal.UserID, "admin.android.history.delete", "android_release_history", strconv.FormatInt(id, 10), nil)
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "requestId": RequestID(r.Context())})
+	})
 	register("POST /api/v1/admin/app/android/apk", func(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 		const maxBody = releases.MaxAPKSize + (1 << 20)
 		if r.ContentLength > maxBody {
@@ -128,12 +145,17 @@ func registerAndroidReleaseRoutes(mux *http.ServeMux, deps Dependencies) {
 	})
 	register("POST /api/v1/admin/app/android/publish", func(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 		var input struct {
-			DraftID string `json:"draftId"`
+			DraftID  string          `json:"draftId"`
+			Expected *releases.State `json:"expected,omitempty"`
 		}
-		if err := decodeJSON(w, r, &input); err != nil {
+		if err := decodeJSONLimit(w, r, &input, 256<<10); err != nil {
 			return
 		}
-		state, err := deps.AndroidReleases.Publish(r.Context(), input.DraftID)
+		var expected []releases.State
+		if input.Expected != nil {
+			expected = append(expected, *input.Expected)
+		}
+		state, err := deps.AndroidReleases.Publish(r.Context(), input.DraftID, expected...)
 		if err == nil {
 			recordAdminAudit(deps.Audit, r, principal.UserID, "admin.android.publish", "android_release", state.Release.ID, map[string]any{"versionCode": state.Release.VersionCode, "forceUpdate": state.Release.ForceUpdate})
 		}

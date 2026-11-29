@@ -32,6 +32,26 @@ func archivePublication(ctx context.Context, tx *sql.Tx, release Release, publis
 	return err
 }
 
+func (s *Service) DeleteHistory(ctx context.Context, id int64) error {
+	if id < 1 {
+		return ErrInput
+	}
+	// A publication snapshot does not own its APK: the same package can be
+	// referenced by the current release, a draft, or another publication.
+	result, err := s.db.ExecContext(ctx, "DELETE FROM android_release_history WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Service) History(ctx context.Context, page, pageSize int) (HistoryPage, error) {
 	if page < 1 || pageSize < 1 || pageSize > MaxHistoryPageSize || int64(page-1) > (1<<63-1)/int64(pageSize) {
 		return HistoryPage{}, ErrInput

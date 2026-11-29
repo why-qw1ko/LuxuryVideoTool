@@ -16,6 +16,8 @@ import com.buleng.luxuryvideo.platform.CaptureNotifications
 import com.buleng.luxuryvideo.platform.DeviceDownload
 import com.buleng.luxuryvideo.platform.DownloadSelection
 import com.buleng.luxuryvideo.platform.SystemDownloads
+import com.buleng.luxuryvideo.platform.downloadFileNameError
+import com.buleng.luxuryvideo.platform.suggestedDownloadFileName
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -693,8 +695,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         if (!state.value.downloadPreparing) mutableState.update { it.copy(pendingDownload = null) }
     }
 
-    fun confirmDownload(wifiOnly: Boolean = false) {
-        val selection = state.value.pendingDownload ?: return
+    fun confirmDownload(wifiOnly: Boolean = false, fileName: String? = null) {
+        val pending = state.value.pendingDownload ?: return
+        val suggestedName = suggestedDownloadFileName(pending.name)
+        val selection = pending.copy(name = fileName ?: suggestedName)
+        downloadFileNameError(selection.name, suggestedName)?.let { showError(it); return }
         val ownerId = state.value.session?.id ?: return
         if (downloadPreparation?.isActive == true || state.value.downloadPreparing) return
         val currentEpoch = epoch
@@ -713,7 +718,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     val music = freshJob.music
                     val savedMusic = music.file?.takeIf { music.source == "server" }
                     if (savedMusic != null) {
-                        resolvedSelection = selection.copy(name = savedMusic.name, mimeType = savedMusic.mimeType, sizeBytes = savedMusic.sizeBytes, fileId = savedMusic.id)
+                        resolvedSelection = selection.copy(mimeType = savedMusic.mimeType, sizeBytes = savedMusic.sizeBytes, fileId = savedMusic.id)
                         val path = savedMusic.previewUrl.ifBlank { "/api/v1/${if (selection.admin) "admin/" else ""}files/${encode(savedMusic.id)}" }
                         api.prepareSystemDownload(path, authenticated = savedMusic.previewUrl.isBlank())
                     } else {
@@ -740,7 +745,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     val file = freshJob?.files?.find { it.id == selection.fileId }
                     if (freshJob != null) check(file != null) { "文件已不存在，请刷新任务。" }
                     check(file?.isExpired != true) { "服务器文件已过期，请重新创建下载任务。" }
-                    if (file != null) resolvedSelection = selection.copy(name = file.name, mimeType = file.mimeType, sizeBytes = file.sizeBytes)
+                    if (file != null) resolvedSelection = selection.copy(mimeType = file.mimeType, sizeBytes = file.sizeBytes)
                     val signed = file?.previewUrl.orEmpty()
                     val path = signed.ifBlank { "/api/v1/${if (selection.admin) "admin/" else ""}files/${encode(selection.fileId)}" }
                     api.prepareSystemDownload(path, authenticated = signed.isBlank())
@@ -802,6 +807,32 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         if (state.value.downloadPreparing) return
         val download = mutableDownloads.value.find { it.id == id && !it.active } ?: return
         mutableState.update { it.copy(pendingDownload = download.source.copy(retryId = id)) }
+    }
+
+    fun renameDownload(id: Long, name: String, onResult: (String?) -> Unit) {
+        val ownerId = state.value.session?.id ?: run { onResult("请先登录"); return }
+        val server = state.value.preferences.serverUrl.trimEnd('/')
+        val download = mutableDownloads.value.find { it.id == id && it.completed && it.ownerId == ownerId && it.serverUrl.trimEnd('/') == server }
+            ?: run { onResult("下载记录已变化，请刷新后重试。"); return }
+        downloadFileNameError(name, download.name)?.let { onResult(it); return }
+        val currentEpoch = epoch
+        viewModelScope.launch {
+            try {
+                systemDownloads.rename(id, name, ownerId, server)
+                if (currentEpoch != epoch) return@launch
+                val refreshed = systemDownloads.list(ownerId, server)
+                if (currentEpoch != epoch) return@launch
+                mutableDownloads.value = refreshed
+                nativeEvents.send(NativeEvent.Toast("文件已重命名", currentEpoch))
+                onResult(null)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (currentEpoch == epoch) {
+                    refreshDownloads()
+                    onResult(if (error is SecurityException) "系统不允许修改此文件，请在文件管理器重命名。" else friendlyError(error))
+                }
+            }
+        }
     }
 
     private fun startDownloadPolling() {

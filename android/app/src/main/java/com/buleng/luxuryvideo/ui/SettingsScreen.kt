@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import org.json.JSONObject
 @Composable
 fun SettingsScreen(state: CaptureUiState, vm: CaptureViewModel, onDownloads: () -> Unit = {}, onSettingsSection: (String) -> Unit = {}) {
     val context = LocalContext.current
+    val updateState by vm.appUpdates.state.collectAsState()
     val preferences = state.preferences
     var server by rememberSaveable(preferences.serverUrl) { mutableStateOf(preferences.serverUrl) }
     var passwordDialog by remember { mutableStateOf(false) }
@@ -95,7 +97,7 @@ fun SettingsScreen(state: CaptureUiState, vm: CaptureViewModel, onDownloads: () 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingsAction("使用设置", if (state.session?.role == "admin") "本机体验与服务端权限" else "页面动效与任务通知", "settings") { onSettingsSection("usage") }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SettingsAction("检查更新", "当前版本 " + vm.appUpdates.state.value.currentVersion.name, "refresh") { vm.appUpdates.check(manual = true) }
+            SettingsAction("检查更新", "当前版本 " + updateState.currentVersion.name, "refresh") { vm.appUpdates.check(manual = true) }
             if (state.session?.role == "admin") {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsAction("转写服务", "服务配置与默认服务", "wave") { onSettingsSection("providers") }

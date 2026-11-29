@@ -225,14 +225,24 @@ async function publishAdminRelease(){
   if(!draft||adminReleaseDirty)return;
   if(adminReleasePolicyChanged()){adminReleaseStatus('请先保存当前更新策略再发布。',true);return}
   const policy=adminReleasePolicyValues(adminReleaseData.release);
-  const policySummary=policy.pushDisabled?'当前已取消推送。':policy.forceUpdate?'当前已开启强制更新。':'当前为可选更新。';
+  const expected={draft:{...draft},release:adminReleaseData.release?{...adminReleaseData.release}:null};
+  const fields=document.createElement('div');
+  fields.className='release-publish-confirmation';
+  const policyRows=[['版本',`${draft.versionName}（${draft.versionCode}）`],['安装包',releaseSize(draft.size)],
+    ['强制更新',policy.forceUpdate?(policy.pushDisabled?'开启，取消推送期间不生效':'开启，仅约束低版本客户端'):'关闭，允许取消更新'],
+    ['下载方式',policy.browserDownload?'仅浏览器下载':'应用内下载，可转浏览器'],
+    ['更新推送',policy.pushDisabled?'已取消，自动检查不弹窗':'开启，客户端下次检查时提示'],
+    ['应用内直链',policy.inAppDownloadUrl||'使用本次上传的 APK'],['浏览器链接',policy.browserDownloadUrl||'使用本次上传的 APK']];
+  fields.innerHTML=`<dl class="release-metadata">${policyRows.map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl><h4>本次更新内容</h4><div class="release-notes">${esc(draft.changelog||'暂无更新日志')}</div>${policy.inAppDownloadUrl||policy.browserDownloadUrl?'<p class="meta">请确认自定义下载链接提供的是本次发布的安装包。</p>':''}`;
   return runAdminReleaseOperation('等待确认发布…',async operation=>{
-    const accepted=await confirmDialog({title:'发布安卓版本',message:`确认发布 ${draft.versionName}（${draft.versionCode}）？沿用当前更新策略并保存发布记录。${policySummary}`,confirmText:'发布',danger:policy.forceUpdate&&!policy.pushDisabled});
+    clearTimeout(operation.timer);
+    const accepted=await confirmDialog({title:'发布安卓版本',message:'确认发布以下已保存内容？发布会沿用下列线上更新策略，并保存完整发布记录；客户端下次检查时获取。',fields,confirmText:'确认发布',danger:policy.forceUpdate&&!policy.pushDisabled});
     if(!accepted||!operation.current()){
       if(operation.current())adminReleaseStatus('已取消发布。');return;
     }
+    operation.timer=setTimeout(()=>{operation.timedOut=true;operation.controller.abort()},30000);
     adminReleaseStatus('正在发布版本…');
-    const data=await api(`${androidReleaseBase}/publish`,{method:'POST',body:JSON.stringify({draftId:draft.id}),signal:operation.controller.signal});
+    const data=await api(`${androidReleaseBase}/publish`,{method:'POST',body:JSON.stringify({draftId:draft.id,expected}),signal:operation.controller.signal});
     if(!operation.current())return;
     renderAdminReleases(data);
     adminReleaseStatus('安卓版本已发布，记录已归档。');

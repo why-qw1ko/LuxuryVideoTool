@@ -9,12 +9,14 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -41,12 +43,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -68,6 +73,7 @@ import com.buleng.luxuryvideo.data.text
 import com.buleng.luxuryvideo.ui.theme.ArcoGreen
 import com.buleng.luxuryvideo.ui.theme.LocalMotionEnabled
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.net.URI
 import java.time.Duration
 import java.time.Instant
@@ -114,7 +120,7 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
     val showVideoCard = (coverUrl.isNotBlank() || video != null) && gallery.isEmpty()
     val showMusicCard = availableMusic != null || job.files.any { it.kind == "music" }
     val progress by animateFloatAsState(job.progress / 100f, tween(if (motion) 850 else 0), label = "detail progress")
-    PageColumn {
+    JobDetailScrollContainer {
         EnterContent {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -352,6 +358,40 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
             confirmButton = { TextButton(onClick = { val operation = confirmation!!; confirmation = null; vm.jobAction(job.id, operation, admin) }) { Text(if (deleting) "确认删除" else "取消任务", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("返回") } },
         )
+    }
+}
+
+@Composable
+private fun JobDetailScrollContainer(content: @Composable ColumnScope.() -> Unit) {
+    val motion = LocalMotionEnabled.current
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val canJump by remember(scroll) {
+        derivedStateOf { scroll.maxValue != Int.MAX_VALUE && scroll.maxValue > 0 }
+    }
+    val jumpToTop by remember(scroll) {
+        derivedStateOf { !scroll.canScrollForward && scroll.canScrollBackward }
+    }
+    Box(Modifier.fillMaxSize()) {
+        PageColumn(scrollState = scroll, bottomPadding = 88.dp, content = content)
+        if (canJump) Surface(
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 0.dp,
+            shadowElevation = 4.dp,
+        ) {
+            Box(Modifier.rotate(if (jumpToTop) -90f else 90f)) {
+                ArcoIconButton("arrow", if (jumpToTop) "滑动到顶部" else "滑动到底部", enabled = !scroll.isScrollInProgress) {
+                    val target = if (jumpToTop) 0 else scroll.maxValue
+                    scope.launch {
+                        if (motion) scroll.animateScrollTo(target, tween(420))
+                        else scroll.scrollTo(target)
+                    }
+                }
+            }
+        }
     }
 }
 

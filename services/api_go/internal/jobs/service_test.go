@@ -258,3 +258,136 @@ func TestListBatchesFilesWithoutCrossingPageOrOwner(t *testing.T) {
 		t.Fatalf("unfinished-only page queried files: calls=%d error=%v", counter.calls, err)
 	}
 }
+
+func newJobIDSearchRepository(t *testing.T) *SQLiteRepository {
+	t.Helper()
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "job-id-search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	users := auth.NewSQLiteRepository(db)
+	for _, id := range []string{"owner", "other"} {
+		if err := users.CreateUser(ctx, auth.User{
+			ID: id, UsernameNormalized: id, DisplayName: id, PasswordHash: "hash", Role: auth.RoleUser,
+			IsActive: true, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := NewSQLiteRepository(db)
+	items := []Job{
+		{ID: "01JADMIN-ALPHA-0001", UserID: "owner", Status: "completed", Action: "download"},
+		{ID: "01JADMIN-ALPHA-0002", UserID: "other", Status: "failed", Action: "transcribe"},
+		{ID: "01JADMIN-BETA-0003", UserID: "owner", Status: "downloading", Action: "download"},
+		{ID: "literal_%\\value", UserID: "owner", Status: "completed", Action: "download"},
+		{ID: "literal-AXvalue", UserID: "owner", Status: "completed", Action: "download"},
+		{ID: "unrelated", UserID: "other", Status: "queued", Action: "info"},
+	}
+	for index, job := range items {
+		job.InputText, job.InputURL = "https://example.invalid/item", "https://example.invalid/item"
+		job.IdempotencyKey, job.MaxAttempts = job.ID, 3
+		job.CreatedAt, job.UpdatedAt = now.Add(-time.Duration(index)*time.Minute), now
+		if err := repo.CreateQueued(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repo
+}
+
+func TestAdminJobIDSearchPreservesFiltersAndLiteralQuery(t *testing.T) {
+	repo := newJobIDSearchRepository(t)
+	ctx := context.Background()
+	tests := []struct {
+		name  string
+		input ListInput
+		ids   []string
+		total int
+	}{
+		{name: "complete ID", input: ListInput{Query: "01JADMIN-ALPHA-0001"}, ids: []string{"01JADMIN-ALPHA-0001"}, total: 1},
+		{name: "partial ID", input: ListInput{Query: "ADMIN-ALPHA"}, ids: []string{"01JADMIN-ALPHA-0001", "01JADMIN-ALPHA-0002"}, total: 2},
+		{name: "case insensitive ID", input: ListInput{Query: "admin-alpha"}, ids: []string{"01JADMIN-ALPHA-0001", "01JADMIN-ALPHA-0002"}, total: 2},
+		{name: "literal percent", input: ListInput{Query: "%"}, ids: []string{"literal_%\\value"}, total: 1},
+		{name: "literal underscore", input: ListInput{Query: "_"}, ids: []string{"literal_%\\value"}, total: 1},
+		{name: "literal backslash", input: ListInput{Query: "\\"}, ids: []string{"literal_%\\value"}, total: 1},
+		{name: "combined literal escapes", input: ListInput{Query: "_%\\"}, ids: []string{"literal_%\\value"}, total: 1},
+		{name: "wildcards do not expand", input: ListInput{Query: "%_%"}},
+		{name: "SQL text is a literal", input: ListInput{Query: "' OR 1=1 --"}},
+		{name: "status filter", input: ListInput{Query: "ADMIN", Status: "failed"}, ids: []string{"01JADMIN-ALPHA-0002"}, total: 1},
+		{name: "processing filter", input: ListInput{Query: "ADMIN", Status: "processing"}, ids: []string{"01JADMIN-BETA-0003"}, total: 1},
+		{name: "action filter", input: ListInput{Query: "ADMIN", Action: "download"}, ids: []string{"01JADMIN-ALPHA-0001", "01JADMIN-BETA-0003"}, total: 2},
+		{name: "owner filter", input: ListInput{Query: "ADMIN", UserID: "owner"}, ids: []string{"01JADMIN-ALPHA-0001", "01JADMIN-BETA-0003"}, total: 2},
+		{name: "ID cannot bypass owner filter", input: ListInput{Query: "ALPHA-0002", UserID: "owner"}},
+		{name: "combined filters", input: ListInput{Query: "ADMIN", UserID: "owner", Status: "completed", Action: "download"}, ids: []string{"01JADMIN-ALPHA-0001"}, total: 1},
+		{name: "pagination and count", input: ListInput{Query: "ADMIN", Limit: 1, Offset: 1}, ids: []string{"01JADMIN-ALPHA-0002"}, total: 3},
+		{name: "empty page retains count", input: ListInput{Query: "ADMIN", Limit: 2, Offset: 10}, total: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := tt.input
+			if input.Limit == 0 {
+				input.Limit = 20
+			}
+			page, err := repo.ListAll(ctx, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, item := range page.Items {
+				ids = append(ids, item.ID)
+			}
+			if page.Total != tt.total || !reflect.DeepEqual(ids, tt.ids) {
+				t.Fatalf("full list IDs=%v total=%d; want IDs=%v total=%d", ids, page.Total, tt.ids, tt.total)
+			}
+			summary, err := repo.ListSummaries(ctx, input, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = nil
+			for _, item := range summary.Items {
+				ids = append(ids, item.ID)
+			}
+			if summary.Total != tt.total || !reflect.DeepEqual(ids, tt.ids) {
+				t.Fatalf("summary IDs=%v total=%d; want IDs=%v total=%d", ids, summary.Total, tt.ids, tt.total)
+			}
+		})
+	}
+}
+
+func TestAdminJobIDSearchPreservesPersonalListScope(t *testing.T) {
+	repo := newJobIDSearchRepository(t)
+	ctx := context.Background()
+	for _, query := range []string{"01JADMIN-ALPHA-0001", "01JADMIN-ALPHA-0002", "%", "' OR 1=1 --", "example.invalid"} {
+		t.Run(query, func(t *testing.T) {
+			input := ListInput{UserID: "owner", Query: query, Limit: 20}
+			var want []string
+			if query == "example.invalid" {
+				want = []string{"01JADMIN-ALPHA-0001", "01JADMIN-BETA-0003", "literal_%\\value", "literal-AXvalue"}
+			}
+			page, err := repo.List(ctx, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, item := range page.Items {
+				ids = append(ids, item.ID)
+			}
+			if page.Total != len(want) || !reflect.DeepEqual(ids, want) {
+				t.Fatalf("personal IDs=%v total=%d; want IDs=%v total=%d", ids, page.Total, want, len(want))
+			}
+			summary, err := repo.ListSummaries(ctx, input, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = nil
+			for _, item := range summary.Items {
+				ids = append(ids, item.ID)
+			}
+			if summary.Total != len(want) || !reflect.DeepEqual(ids, want) {
+				t.Fatalf("personal summary IDs=%v total=%d; want IDs=%v total=%d", ids, summary.Total, want, len(want))
+			}
+		})
+	}
+}

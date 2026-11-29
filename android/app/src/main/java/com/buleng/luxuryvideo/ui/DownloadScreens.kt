@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,27 +65,34 @@ import com.buleng.luxuryvideo.CaptureViewModel
 import com.buleng.luxuryvideo.data.formatBytes
 import com.buleng.luxuryvideo.platform.DeviceDownload
 import com.buleng.luxuryvideo.platform.DownloadSelection
+import com.buleng.luxuryvideo.platform.downloadFileNameError
+import com.buleng.luxuryvideo.platform.suggestedDownloadFileName
 import com.buleng.luxuryvideo.ui.theme.LocalMotionEnabled
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit) {
+fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDismiss: () -> Unit, onConfirm: (Boolean, String) -> Unit) {
     var wifiOnly by remember(selection) { mutableStateOf(false) }
+    val suggestedName = remember(selection) { suggestedDownloadFileName(selection.name) }
+    var fileName by rememberSaveable(selection) { mutableStateOf(suggestedName) }
+    val nameError = downloadFileNameError(fileName, suggestedName)
     AlertDialog(
         modifier = Modifier.arcoDialogMotion(),
         onDismissRequest = { if (!preparing) onDismiss() },
         title = { Text(if (selection.archive) "下载 ZIP 压缩包" else "下载文件") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     ArcoIcon(if (selection.archive) "archive" else "download", size = 28.dp, tint = MaterialTheme.colorScheme.primary)
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(selection.name, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(if (selection.archive) "图片压缩包" else "保存文件", style = MaterialTheme.typography.bodyLarge)
                         if (selection.sizeBytes > 0) Text(formatBytes(selection.sizeBytes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                ArcoInput(fileName, { fileName = it }, "文件名", enabled = !preparing)
+                if (nameError != null) Text(nameError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 if (selection.archive) Text("ZIP 压缩包，包含任务中已保存的图片和动图。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("保存到 下载 / LuxuryCapture", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !preparing) { wifiOnly = !wifiOnly }.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -92,7 +101,7 @@ fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDis
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(wifiOnly) }, enabled = !preparing) { Text(if (preparing) "正在准备…" else "下载") } },
+        confirmButton = { TextButton(onClick = { onConfirm(wifiOnly, fileName) }, enabled = !preparing && nameError == null) { Text(if (preparing) "正在准备…" else "下载") } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !preparing) { Text("取消") } },
     )
 }
@@ -123,6 +132,7 @@ fun DownloadsScreen(vm: CaptureViewModel) {
     val downloads by vm.downloads.collectAsState()
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var action by remember { mutableStateOf<Pair<DeviceDownload, Boolean>?>(null) }
+    var rename by remember { mutableStateOf<DeviceDownload?>(null) }
     LaunchedEffect(vm) { vm.refreshDownloads() }
     val visible = remember(downloads, filter) { downloads.filter { when (filter) { 1 -> it.active; 2 -> it.completed; 3 -> it.failed || it.cancelled; else -> true } } }
     Column(Modifier.fillMaxSize()) {
@@ -149,7 +159,8 @@ fun DownloadsScreen(vm: CaptureViewModel) {
                     EnterContent(index) {
                         Surface(shape = shape, color = MaterialTheme.colorScheme.surface) {
                             Column {
-                                DownloadRow(item, onPreview = { vm.previewDownload(item.id) }, onRetry = { vm.retryDownload(item.id) }, onCancel = { action = item to true }, onRemove = { action = item to false })
+                                DownloadRow(item, onPreview = { vm.previewDownload(item.id) }, onRetry = { vm.retryDownload(item.id) },
+                                    onCancel = { action = item to true }, onRemove = { action = item to false }, onRename = { rename = item })
                                 if (index != visible.lastIndex) HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f), thickness = .5.dp)
                             }
                         }
@@ -184,10 +195,39 @@ fun DownloadsScreen(vm: CaptureViewModel) {
             dismissButton = { TextButton(onClick = { action = null }) { Text("返回") } },
         )
     }
+    rename?.let { item ->
+        var fileName by rememberSaveable(item.id) { mutableStateOf(item.name) }
+        var renaming by remember(item.id) { mutableStateOf(false) }
+        var renameError by remember(item.id) { mutableStateOf<String?>(null) }
+        val nameError = downloadFileNameError(fileName, item.name)
+        AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
+            onDismissRequest = { if (!renaming) rename = null },
+            title = { Text("重命名文件") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ArcoInput(fileName, { fileName = it; renameError = null }, "文件名", enabled = !renaming)
+                    Text(nameError ?: renameError ?: "修改本地文件名，请保留原扩展名。", style = MaterialTheme.typography.bodySmall,
+                        color = if (nameError != null || renameError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !renaming && nameError == null, onClick = {
+                    renaming = true
+                    renameError = null
+                    vm.renameDownload(item.id, fileName) { error ->
+                        renaming = false
+                        if (error == null) rename = null else renameError = error
+                    }
+                }) { Text(if (renaming) "正在保存…" else "保存") }
+            },
+            dismissButton = { TextButton(enabled = !renaming, onClick = { rename = null }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
-private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: () -> Unit, onCancel: () -> Unit, onRemove: () -> Unit) {
+private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: () -> Unit, onCancel: () -> Unit, onRemove: () -> Unit, onRename: () -> Unit) {
     val context = LocalContext.current
     val motion = LocalMotionEnabled.current
     val animatedProgress by animateFloatAsState(item.progress ?: 0f, tween(if (motion) 220 else 0), label = "download progress")
@@ -196,10 +236,12 @@ private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: ()
     val thumbnail = rememberDownloadThumbnail(item)
     var menu by remember(item.id) { mutableStateOf(false) }
     val icon = when { item.source.archive || item.mimeType.substringBefore(';') == "application/zip" -> "archive"; item.mimeType.startsWith("video/") -> "play"; item.mimeType.startsWith("image/") -> "image"; item.mimeType.startsWith("audio/") -> "music"; else -> "document" }
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val openItem = { if (previewable) onPreview() else openDownload(context, item, share = false) }
+    Row(Modifier.fillMaxWidth()
+        .then(if (item.completed) Modifier.semantics { contentDescription = "${if (previewable) "预览" else "打开"}${item.name}" }.clickable(role = Role.Button, onClick = openItem) else Modifier)
+        .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(
-            Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .then(if (item.completed && previewable) Modifier.semantics { contentDescription = "预览${item.name}" }.clickable(role = Role.Button, onClick = onPreview) else Modifier),
+            Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow),
             contentAlignment = Alignment.Center,
         ) {
             if (thumbnail == null) ArcoIcon(icon, size = 22.dp, tint = MaterialTheme.colorScheme.primary)
@@ -233,11 +275,12 @@ private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: ()
         }
         if (item.active) ArcoIconButton("close", "取消下载", onClick = onCancel)
         else {
-            if (item.completed) TextButton(onClick = { if (previewable) onPreview() else openDownload(context, item, share = false) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (previewable) "预览" else "打开") }
+            if (item.completed) TextButton(onClick = openItem, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (previewable) "预览" else "打开") }
             else ArcoIconButton("refresh", "重新下载", onClick = onRetry)
             Box {
                 ArcoIconButton("more", "更多下载操作") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (item.completed) DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename() })
                     if (item.completed) DropdownMenuItem(text = { Text("分享文件") }, onClick = { menu = false; openDownload(context, item, share = true) })
                     if (item.completed) DropdownMenuItem(text = { Text("重新下载") }, onClick = { menu = false; onRetry() })
                     DropdownMenuItem(text = { Text("移除记录") }, onClick = { menu = false; onRemove() })

@@ -251,12 +251,15 @@ func (s *Service) SaveDraft(ctx context.Context, input DraftInput) (State, error
 	})
 }
 
-func (s *Service) Publish(ctx context.Context, draftID string) (State, error) {
-	if draftID == "" {
+func (s *Service) Publish(ctx context.Context, draftID string, expected ...State) (State, error) {
+	if draftID == "" || len(expected) > 1 {
 		return State{}, ErrInput
 	}
 	return s.mutate(ctx, func(tx *sql.Tx, state *State) error {
 		if state.Draft == nil || state.Draft.ID != draftID {
+			return ErrConflict
+		}
+		if len(expected) == 1 && (!sameReleaseSnapshot(state.Draft, expected[0].Draft) || !sameReleaseSnapshot(state.Release, expected[0].Release)) {
 			return ErrConflict
 		}
 		draft := *state.Draft
@@ -303,6 +306,13 @@ func (s *Service) Publish(ctx context.Context, draftID string) (State, error) {
 		state.Draft = &draftCopy
 		return nil
 	})
+}
+
+func sameReleaseSnapshot(left, right *Release) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }
 
 func (s *Service) SetPolicy(ctx context.Context, input PolicyInput) (State, error) {

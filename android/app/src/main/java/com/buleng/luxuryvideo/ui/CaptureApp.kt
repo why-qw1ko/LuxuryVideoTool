@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import com.buleng.luxuryvideo.CaptureUiState
 import com.buleng.luxuryvideo.CaptureViewModel
 import com.buleng.luxuryvideo.ui.theme.ArcoBlue
@@ -277,7 +279,8 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
         }
     }
     state.pendingDownload?.takeUnless { updateState.forced }?.let { selection ->
-        DownloadConfirmation(selection, state.downloadPreparing, onDismiss = vm::dismissDownload, onConfirm = vm::confirmDownload)
+        DownloadConfirmation(selection, state.downloadPreparing, onDismiss = vm::dismissDownload,
+            onConfirm = { wifiOnly, name -> vm.confirmDownload(wifiOnly, name) })
     }
 }
 
@@ -319,11 +322,16 @@ fun BrandMark(size: androidx.compose.ui.unit.Dp = 48.dp) {
 }
 
 @Composable
-fun PageColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun PageColumn(
+    modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
+    bottomPadding: Dp = 16.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 960.dp).fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+            Modifier.widthIn(max = 960.dp).fillMaxWidth().verticalScroll(scrollState).imePadding()
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(16.dp), content = content,
         )
     }

@@ -39,6 +39,7 @@ function harness(data = {draft, release}) {
     $: node, adminOpen: true, adminCurrentView: 'releases', sessionEpoch: 1,
     session: {accessToken: 'token-1', user: {id: 'admin-1', role: 'admin'}},
     AbortController, URL, setTimeout, clearTimeout, XMLHttpRequest: TestXHR, FormData: TestFormData,
+    document: {createElement: tagName => ({tagName, className: '', innerHTML: ''})},
     esc: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     fmtDate: String, show(selector, visible) { node(selector).visible = visible; },
     confirmDialog(options) { confirmations.push(options); return context.confirmed; },
@@ -95,17 +96,18 @@ test('修改草稿后必须先保存，保存携带所编辑的包身份且请�
   assert.equal(h.node('#admin-release-draft-fields').disabled, false);
 });
 
-test('发布确认只发送审核过的草稿ID，重复点击不会重复发布', async () => {
+test('发布确认发送审核过的草稿与线上快照，重复点击不会重复发布', async () => {
   const h = harness({draft: {...draft, forceUpdate: true}, release});
   const publishing = h.context.publishAdminRelease();
   await tick();
   await h.context.publishAdminRelease();
   assert.equal(h.confirmations.length, 1);
   assert.equal(h.confirmations[0].danger, false);
-  assert.match(h.confirmations[0].message, /沿用当前更新策略/);
+  assert.match(h.confirmations[0].message, /沿用下列线上更新策略/);
+  assert.match(h.confirmations[0].fields.innerHTML, /修复播放问题/);
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].url, '/api/v1/admin/app/android/publish');
-  assert.deepEqual(JSON.parse(h.requests[0].options.body), {draftId: draft.id});
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {draftId: draft.id, expected: {draft: {...draft, forceUpdate: true}, release}});
   h.requests[0].resolve({draft, release: {...draft, publishedAt: '2026-11-27T09:00:00Z'}});
   await publishing;
   assert.match(h.node('#admin-release-status').textContent, /已发布/);
@@ -124,6 +126,36 @@ test('确认期间离开页面或切换账号，不会继续发布或重用新�
     await publishing;
     assert.equal(h.requests.length, 0);
   }
+});
+
+test('发布确认展示实际下载策略、链接及转义后的完整更新内容', async () => {
+  const savedDraft = {...draft, changelog: '第一行\n<script>危险内容</script>\n最后一行'};
+  const savedRelease = {...release, forceUpdate: true, browserDownload: true, pushDisabled: true,
+    inAppDownloadUrl: 'https://cdn.example/new.apk', browserDownloadUrl: 'https://downloads.example/new.apk'};
+  const h = harness({draft: savedDraft, release: savedRelease});
+  h.context.confirmed = false;
+  await h.context.publishAdminRelease();
+  const confirmation = h.confirmations[0];
+  assert.equal(confirmation.danger, false);
+  assert.match(confirmation.message, /客户端下次检查时获取/);
+  assert.match(confirmation.fields.innerHTML, /仅浏览器下载/);
+  assert.match(confirmation.fields.innerHTML, /取消推送期间不生效/);
+  assert.match(confirmation.fields.innerHTML, /https:\/\/cdn.example\/new.apk/);
+  assert.match(confirmation.fields.innerHTML, /https:\/\/downloads.example\/new.apk/);
+  assert.match(confirmation.fields.innerHTML, /第一行\n&lt;script>危险内容&lt;\/script>\n最后一行/);
+  assert.equal(h.requests.length, 0);
+});
+
+test('首次发布传递空线上快照，发布冲突保留已确认的编辑供重新加载', async () => {
+  const h = harness({draft, release: null});
+  const publishing = h.context.publishAdminRelease();
+  await tick();
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {draftId: draft.id, expected: {draft, release: null}});
+  h.requests[0].reject(new Error('版本已被其他操作修改，请重新加载后操作'));
+  await publishing;
+  assert.match(h.node('#admin-release-status').textContent, /重新加载/);
+  assert.match(h.node('#admin-release-draft').innerHTML, /1.2/);
+  assert.equal(h.node('#admin-release-publish').disabled, false);
 });
 
 test('旧页面响应取消后不能覆盖新页面或已退出账号的状态', async () => {
@@ -254,7 +286,7 @@ test('APK 使用 multipart 上传及真实进度，不添加 JSON Content-Type',
   xhr.respond(200, {draft, release});
   await upload;
   assert.equal(h.node('#admin-release-progress').value, 100);
-  assert.match(h.node('#admin-release-status').textContent, /生成草稿/);
+  assert.match(h.node('#admin-release-status').textContent, /APK 已上传/);
 });
 
 test('上传校验拒绝超限或非 APK，现有草稿被替换前可以取消', async () => {
@@ -411,7 +443,7 @@ test('发布继承线上策略，遗留草稿强制字段不影响发布确认',
     const publishing = h.context.publishAdminRelease();
     await tick();
     assert.equal(h.confirmations[0].danger, !pushDisabled);
-    assert.match(h.confirmations[0].message, pushDisabled ? /不会弹出更新提示/ : /需要更新后继续使用/);
+    assert.match(h.confirmations[0].fields.innerHTML, pushDisabled ? /取消推送期间不生效/ : /开启，仅约束低版本客户端/);
     h.requests[0].resolve({draft, release: {...draft, forceUpdate: true, pushDisabled}});
     await publishing;
   }
@@ -604,6 +636,6 @@ test('上传APK保留同线上版本的未保存策略，线上版本变更时�
     assert.equal(h.node('#admin-release-browser-url').value, changed ? next.browserDownloadUrl : 'https://edited.example/browser');
     assert.equal(h.node('#admin-release-policy-save').disabled, changed);
     assert.equal(h.node('#admin-release-publish').disabled, !changed);
-    if (!changed) assert.match(h.node('#admin-release-status').textContent, /已保留未保存的更新策略/);
+    if (!changed) assert.match(h.node('#admin-release-status').textContent, /请保存更新日志和当前策略后发布/);
   }
 });
