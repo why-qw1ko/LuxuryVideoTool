@@ -13,6 +13,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -143,6 +144,7 @@ fun SettingsScreen(state: CaptureUiState, vm: CaptureViewModel, onDownloads: () 
     if (confirm != null) {
         val switching = confirm == "server"
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { confirm = null },
             title = { Text(if (switching) "切换服务器？" else "退出登录？") },
             text = { Text(if (switching) "切换后将退出当前账号并清除本机的账号历史缓存；服务器中的任务和已下载文件会保留。" else "账号会话将从本机移除，服务器中的任务会保留。") },
@@ -243,7 +245,14 @@ private fun Context.openNotificationSettings() {
 
 @Composable
 private fun SettingsAction(title: String, description: String, icon: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(8.dp)) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.arcoPressMotion(interactionSource),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(8.dp),
+        interactionSource = interactionSource,
+    ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
             ArcoIcon(icon, size = 20.dp, tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -261,6 +270,7 @@ fun PasswordDialog(busy: Boolean, onDismiss: () -> Unit, onSubmit: (String, Stri
     var next by remember { mutableStateOf("") }
     var repeat by remember { mutableStateOf("") }
     AlertDialog(
+        modifier = Modifier.arcoDialogMotion(),
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("修改登录密码") },
         text = {
@@ -281,6 +291,7 @@ fun PasswordDialog(busy: Boolean, onDismiss: () -> Unit, onSubmit: (String, Stri
 private fun SessionsDialog(state: CaptureUiState, vm: CaptureViewModel, onDismiss: () -> Unit) {
     var revoke by remember { mutableStateOf<JSONObject?>(null) }
     AlertDialog(
+        modifier = Modifier.arcoDialogMotion(),
         onDismissRequest = onDismiss,
         title = { SectionHeading("登录设备", "移除设备后，其登录状态会失效") { ArcoIconButton("refresh", "刷新登录设备") { vm.loadSessions() } } },
         text = {
@@ -307,6 +318,7 @@ private fun SessionsDialog(state: CaptureUiState, vm: CaptureViewModel, onDismis
     )
     revoke?.let { session ->
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { revoke = null },
             title = { Text("移除这个登录设备？") },
             text = { Text(if (session.optBoolean("current")) "这是当前设备，移除后将退出登录。" else "这个设备需要重新登录才能继续访问。") },

@@ -286,13 +286,17 @@ func (s *Service) Publish(ctx context.Context, draftID string) (State, error) {
 			draft.InAppDownloadURL = current.InAppDownloadURL
 			draft.PushDisabled = current.PushDisabled
 		}
-		draft.PublishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		result, err := tx.ExecContext(ctx, "UPDATE android_release_apks SET published_at=? WHERE id=?", time.Now().UTC().UnixMilli(), draft.ID)
+		publishedAt := time.Now().UTC()
+		draft.PublishedAt = publishedAt.Format(time.RFC3339Nano)
+		result, err := tx.ExecContext(ctx, "UPDATE android_release_apks SET published_at=? WHERE id=?", publishedAt.UnixMilli(), draft.ID)
 		if err != nil {
 			return err
 		}
 		if count, err := result.RowsAffected(); err != nil || count != 1 {
 			return ErrNotFound
+		}
+		if err := archivePublication(ctx, tx, draft, publishedAt.UnixMilli()); err != nil {
+			return err
 		}
 		state.Release = &draft
 		draftCopy := draft

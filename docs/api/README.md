@@ -151,15 +151,20 @@ Access Token 默认 15 分钟有效；Refresh Token 默认 30 天有效且数据
 | GET | `/api/v1/app/android/version` | 公开 | 获取当前已发布版本，未发布时 `release` 为 `null` |
 | GET / HEAD | `/api/v1/app/android/releases/{id}/apk` | 公开 | 下载曾经发布的不可变 APK，支持 Range；草稿不能下载 |
 | GET | `/api/v1/admin/app/android/release` | 管理员 | 读取草稿和当前发布版本 |
+| GET | `/api/v1/admin/app/android/history` | 管理员 | 分页读取发布归档与完整更新日志 |
 | POST | `/api/v1/admin/app/android/apk` | 管理员 | multipart/form-data 上传，文件字段为 `apk`，最大 256 MiB |
-| PUT | `/api/v1/admin/app/android/release` | 管理员 | 保存草稿说明和发布时的强制更新策略 |
+| PUT | `/api/v1/admin/app/android/release` | 管理员 | 保存草稿更新说明 |
 | POST | `/api/v1/admin/app/android/publish` | 管理员 | 发布指定草稿 |
-| PUT | `/api/v1/admin/app/android/policy` | 管理员 | 立即开关当前发布版本的强制更新策略 |
+| PUT | `/api/v1/admin/app/android/policy` | 管理员 | 修改当前版本的强制更新、下载方式、下载链接和取消推送策略 |
 
-版本对象包含 `id`、`versionCode`、`versionName`、`packageName`、`changelog`、`forceUpdate`、`size`、`sha256`、`downloadUrl` 和 `publishedAt`。公开清单返回 `{release, requestId}`；管理员响应返回 `{draft, release, requestId}`。清单禁止缓存，APK 与任务文件生命周期分开。
+版本对象包含 `id`、`versionCode`、`versionName`、`packageName`、`changelog`、`forceUpdate`、`browserDownload`、`browserDownloadUrl`、`inAppDownloadUrl`、`pushDisabled`、`size`、`sha256`、`downloadUrl` 和 `publishedAt`。公开清单返回 `{release, requestId}`；管理员状态响应返回 `{draft, release, requestId}`。清单禁止缓存，APK 与任务文件生命周期分开。
 
-上传从 APK 读取真实版本和包名，限定 `com.buleng.luxuryvideo`。保存草稿请求为 `{draftId, versionCode, versionName, changelog, forceUpdate}`，其中版本信息必须与包内一致。发布请求为 `{draftId}`；修改线上强制开关请求为 `{releaseId, forceUpdate}`。草稿或当前发布 ID 已被其他管理员替换时返回冲突，刷新后重新核对。
+上传从 APK 读取真实版本和包名，限定 `com.buleng.luxuryvideo`。保存草稿请求为 `{draftId, versionCode, versionName, changelog}`，其中版本信息必须与包内一致。发布请求为 `{draftId}`；修改线上策略提交 `releaseId` 及 `forceUpdate`、`browserDownload`、`browserDownloadUrl`、`inAppDownloadUrl`、`pushDisabled` 中至少一项，未提交字段保持原值；两个下载链接留空时使用服务器 APK 地址。草稿或当前发布 ID 已被其他管理员替换时返回冲突，刷新后重新核对。
 
 新 APK 的版本编号必须递增；已发布的相同 APK 可以编辑说明后重新发布，不能相同编号换包或降级。`forceUpdate` 开启时，仅实际版本编号低于当前发布版本的客户端必须更新；开关在下次检查生效。安装前客户端核对文件摘要、大小、应用身份和签名兼容性。发布操作与普通任务额度无关，不会扣除 CDK 或每日次数。
+
+历史接口接受 `page`（默认 1）和 `pageSize`（默认 20，最大 100），返回 `{items: [{id, release}], total, page, pageSize, requestId}`，其中 `id` 为数字归档 ID，`release` 为完整发布快照。按发布时间、归档 ID 从新到旧排序。每次成功发布在同一事务中追加归档，同一 APK 重新发布也独立记录；修改当前更新策略不改写归档。归档从功能启用后的发布开始记录。
+
+`pushDisabled` 开启时，安卓自动检查不弹窗，手动检查显示“当前已是最新版本”。
 
 操作步骤见 [安卓版本发布说明](../operations/安卓发版说明.md)。

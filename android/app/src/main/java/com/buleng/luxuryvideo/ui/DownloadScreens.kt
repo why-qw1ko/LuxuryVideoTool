@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,6 +63,7 @@ import com.buleng.luxuryvideo.CaptureViewModel
 import com.buleng.luxuryvideo.data.formatBytes
 import com.buleng.luxuryvideo.platform.DeviceDownload
 import com.buleng.luxuryvideo.platform.DownloadSelection
+import com.buleng.luxuryvideo.ui.theme.LocalMotionEnabled
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -69,6 +72,7 @@ import java.time.format.DateTimeFormatter
 fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit) {
     var wifiOnly by remember(selection) { mutableStateOf(false) }
     AlertDialog(
+        modifier = Modifier.arcoDialogMotion(),
         onDismissRequest = { if (!preparing) onDismiss() },
         title = { Text(if (selection.archive) "下载 ZIP 压缩包" else "下载文件") },
         text = {
@@ -99,7 +103,7 @@ fun ActiveDownloadsBar(vm: CaptureViewModel, onOpen: () -> Unit) {
     val active = downloads.filter { it.active }
     if (active.isEmpty()) return
     val first = active.first()
-    Surface(onClick = onOpen, color = MaterialTheme.colorScheme.surface) {
+    Surface(onClick = onOpen, modifier = Modifier.arcoPageMotion(first.id, direction = 0), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ArcoIcon("download", size = 18.dp, tint = MaterialTheme.colorScheme.primary)
@@ -129,7 +133,7 @@ fun DownloadsScreen(vm: CaptureViewModel) {
         }
         if (visible.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.arcoPageMotion(filter, direction = 0), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     ArcoIcon("download", size = 36.dp)
                     Text(if (filter == 0) "暂无下载" else "没有${listOf("", "正在下载", "已完成", "未完成")[filter]}的文件", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -137,15 +141,17 @@ fun DownloadsScreen(vm: CaptureViewModel) {
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
                 item(key = "count") {
-                    Text("${visible.size} 个文件", Modifier.padding(start = 4.dp, top = 4.dp, bottom = 10.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${visible.size} 个文件", Modifier.padding(start = 4.dp, top = 4.dp, bottom = 10.dp).arcoPageMotion(filter, direction = 0), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 itemsIndexed(visible, key = { _, item -> item.id }, contentType = { _, _ -> "download" }) { index, item ->
                     val shape = RoundedCornerShape(topStart = if (index == 0) 14.dp else 0.dp, topEnd = if (index == 0) 14.dp else 0.dp,
                         bottomStart = if (index == visible.lastIndex) 14.dp else 0.dp, bottomEnd = if (index == visible.lastIndex) 14.dp else 0.dp)
-                    Surface(shape = shape, color = MaterialTheme.colorScheme.surface) {
-                        Column {
-                            DownloadRow(item, onPreview = { vm.previewDownload(item.id) }, onRetry = { vm.retryDownload(item.id) }, onCancel = { action = item to true }, onRemove = { action = item to false })
-                            if (index != visible.lastIndex) HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f), thickness = .5.dp)
+                    EnterContent(index) {
+                        Surface(shape = shape, color = MaterialTheme.colorScheme.surface) {
+                            Column {
+                                DownloadRow(item, onPreview = { vm.previewDownload(item.id) }, onRetry = { vm.retryDownload(item.id) }, onCancel = { action = item to true }, onRemove = { action = item to false })
+                                if (index != visible.lastIndex) HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f), thickness = .5.dp)
+                            }
                         }
                     }
                 }
@@ -155,6 +161,7 @@ fun DownloadsScreen(vm: CaptureViewModel) {
     action?.let { (item, cancelling) ->
         var deleteLocalFile by remember(item.id, cancelling) { mutableStateOf(false) }
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { action = null },
             title = { Text(if (cancelling) "取消下载？" else "移除记录？") },
             text = {
@@ -182,6 +189,8 @@ fun DownloadsScreen(vm: CaptureViewModel) {
 @Composable
 private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: () -> Unit, onCancel: () -> Unit, onRemove: () -> Unit) {
     val context = LocalContext.current
+    val motion = LocalMotionEnabled.current
+    val animatedProgress by animateFloatAsState(item.progress ?: 0f, tween(if (motion) 220 else 0), label = "download progress")
     val mime = item.mimeType.substringBefore(';').lowercase()
     val previewable = !item.source.archive && (mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))
     val thumbnail = rememberDownloadThumbnail(item)
@@ -195,7 +204,7 @@ private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: ()
         ) {
             if (thumbnail == null) ArcoIcon(icon, size = 22.dp, tint = MaterialTheme.colorScheme.primary)
             else {
-                Image(thumbnail.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Image(thumbnail.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize().arcoFadeIn(thumbnail), contentScale = ContentScale.Crop)
                 if (mime.startsWith("video/")) Box(Modifier.align(Alignment.BottomEnd).padding(2.dp).size(14.dp).background(Color.Black.copy(alpha = .6f), RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
                     ArcoIcon("play", size = 9.dp, tint = Color.White)
                 }
@@ -213,13 +222,13 @@ private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: ()
             }
             Text(details, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(item.statusLabel, style = MaterialTheme.typography.labelSmall, color = if (item.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(item.statusLabel, modifier = Modifier.arcoPageMotion(item.status, direction = 0), style = MaterialTheme.typography.labelSmall, color = if (item.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (item.active && item.progress != null) Text("${(requireNotNull(item.progress) * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
             if (item.active) {
                 val progress = item.progress
                 if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-                else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(2.dp))
+                else LinearProgressIndicator(progress = { animatedProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(2.dp))
             }
         }
         if (item.active) ArcoIconButton("close", "取消下载", onClick = onCancel)

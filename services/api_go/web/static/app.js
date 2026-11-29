@@ -261,6 +261,7 @@ function closeAdminConsole(){
   resetProviderSettings();
   resetAdminApiCatalog();
   if(typeof resetAdminReleases==='function')resetAdminReleases();
+  if(typeof resetAdminReleaseHistory==='function')resetAdminReleaseHistory();
   closeAdminUserSessions();
   closeAdminUserMenu();
   adminOpen=false;adminMode=false;
@@ -278,9 +279,10 @@ function adminShowView(name){
   if(adminCurrentView==='providers'&&name!=='providers')resetProviderSettings();
   if(adminCurrentView==='api-catalog'&&name!=='api-catalog')resetAdminApiCatalog();
   if(adminCurrentView==='releases'&&name!=='releases'&&typeof resetAdminReleases==='function')resetAdminReleases();
+  if(adminCurrentView==='release-history'&&name!=='release-history'&&typeof resetAdminReleaseHistory==='function')resetAdminReleaseHistory();
   if(adminCurrentView==='users'&&name!=='users'){closeAdminUserSessions();closeAdminUserMenu()}
   adminCurrentView=name;
-  ['dashboard','jobs','users','cdks','usage','providers','releases','api-catalog','password','detail'].forEach(v=>show('#admin-view-'+v,v===name));
+  ['dashboard','jobs','users','cdks','usage','providers','releases','release-history','api-catalog','password','detail'].forEach(v=>show('#admin-view-'+v,v===name));
   document.querySelectorAll('.admin-nav [data-admin-view]').forEach(btn=>{
     const current=btn.dataset.adminView===name;
     btn.classList.toggle('active',current);
@@ -294,9 +296,11 @@ function adminShowView(name){
   if(name==='providers')void loadProviders();
   if(name==='api-catalog')void loadAdminApiCatalog();
   if(name==='releases'&&typeof loadAdminReleases==='function')void loadAdminReleases();
+  if(name==='release-history'&&typeof loadAdminReleaseHistory==='function')void loadAdminReleaseHistory();
 }
 bindAdminApiCatalog();
 if(typeof bindAdminReleases==='function')bindAdminReleases();
+if(typeof bindAdminReleaseHistory==='function')bindAdminReleaseHistory();
 $('#admin-console-btn').addEventListener('click',()=>openAdminConsole());
 $('#settings-link').addEventListener('click',()=>openAdminConsole('usage'));
 $('#admin-back-front').addEventListener('click',closeAdminConsole);
@@ -411,6 +415,7 @@ function enter(value){
   resetAdminJobManagement();
   resetAdminApiCatalog();
   if(typeof resetAdminReleases==='function')resetAdminReleases();
+  if(typeof resetAdminReleaseHistory==='function')resetAdminReleaseHistory();
   closeAdminUserSessions();
   closeAdminUserMenu();
   $('#admin-users-q').value='';

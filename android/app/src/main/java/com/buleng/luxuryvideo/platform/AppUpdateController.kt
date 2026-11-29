@@ -65,6 +65,7 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
     private var downloadJob: Job? = null
     private var installJob: Job? = null
     private var startupCheckPending = true
+    private var manualCheckPending = false
     private val checkingConnection = AtomicReference<HttpURLConnection?>()
     private val downloadingConnection = AtomicReference<HttpURLConnection?>()
     @Volatile private var generation = 0L
@@ -88,6 +89,7 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
         downloadingConnection.getAndSet(null)?.disconnect()
         readyFile = null
         dismissedRelease = null
+        manualCheckPending = false
         val cached = runCatching {
             val json = preferences.getString(cacheKey(normalized), null) ?: return@runCatching null
             require(json.length <= 65_536)
@@ -102,10 +104,14 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
     }
 
     fun check(manual: Boolean = false) {
-        if (manual) mutableState.update { it.copy(visible = true, error = null, message = null) }
+        if (manual) {
+            manualCheckPending = true
+            mutableState.update { it.copy(visible = true, error = null, message = null) }
+        }
         val server = state.value.serverUrl
         if (server.isBlank()) {
             if (manual) mutableState.update { it.copy(message = "请先设置服务器地址，再检查更新。") }
+            manualCheckPending = false
             return
         }
         if (checkJob?.isActive == true) return
@@ -132,11 +138,13 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
                 if (newer == null) editor.remove(cacheKey(server))
                 else editor.putString(cacheKey(server), releaseJson(newer).toString())
                 editor.apply()
+                val showResult = manual || manualCheckPending
+                manualCheckPending = false
                 mutableState.update {
                     it.copy(
                         release = newer, checking = false,
-                        visible = release?.pushDisabled != true && (if (newer == null) manual else
-                            manual || it.visible || newer.forceUpdate || newer.id != dismissedRelease),
+                        visible = if (newer == null) showResult else
+                            showResult || it.visible || newer.forceUpdate || newer.id != dismissedRelease,
                         downloading = keepDownload && it.downloading,
                         downloadedBytes = if (keepDownload) it.downloadedBytes else 0,
                         apkReady = keepDownload && it.apkReady,
@@ -149,8 +157,12 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (requestGeneration == generation) mutableState.update {
-                    it.copy(checking = false, error = if (manual || it.visible || it.forced) readableError(error, "暂时无法检查更新，请检查网络后重试。") else null)
+                if (requestGeneration == generation) {
+                    val showResult = manual || manualCheckPending
+                    manualCheckPending = false
+                    mutableState.update {
+                        it.copy(checking = false, error = if (showResult || it.visible || it.forced) readableError(error, "暂时无法检查更新，请检查网络后重试。") else null)
+                    }
                 }
             }
         }
@@ -158,6 +170,7 @@ class AppUpdateController(context: Context, private val scope: CoroutineScope, i
 
     fun dismiss() {
         if (state.value.forced) return
+        manualCheckPending = false
         downloadRevision++
         checkJob?.cancel()
         downloadJob?.cancel()

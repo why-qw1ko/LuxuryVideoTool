@@ -3,7 +3,9 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +70,19 @@ func registerAndroidReleaseRoutes(mux *http.ServeMux, deps Dependencies) {
 	register("GET /api/v1/admin/app/android/release", func(w http.ResponseWriter, r *http.Request, _ auth.Principal) {
 		state, err := deps.AndroidReleases.State(r.Context())
 		respond(w, r, state, err)
+	})
+	register("GET /api/v1/admin/app/android/history", func(w http.ResponseWriter, r *http.Request, _ auth.Principal) {
+		page, pageSize, err := androidReleaseHistoryPagination(r)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "page 须为正整数，pageSize 须为 1 至 100 的整数", false)
+			return
+		}
+		history, err := deps.AndroidReleases.History(r.Context(), page, pageSize)
+		if err != nil {
+			writeAndroidReleaseError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": history.Items, "total": history.Total, "page": history.Page, "pageSize": history.PageSize, "requestId": RequestID(r.Context())})
 	})
 	register("POST /api/v1/admin/app/android/apk", func(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 		const maxBody = releases.MaxAPKSize + (1 << 20)
@@ -135,6 +150,41 @@ func registerAndroidReleaseRoutes(mux *http.ServeMux, deps Dependencies) {
 		}
 		respond(w, r, state, err)
 	})
+}
+
+func androidReleaseHistoryPagination(r *http.Request) (int, int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, 0, releases.ErrInput
+	}
+	parse := func(key string, fallback int) (int, error) {
+		values, exists := query[key]
+		if !exists {
+			return fallback, nil
+		}
+		if len(values) != 1 || values[0] == "" {
+			return 0, releases.ErrInput
+		}
+		for _, character := range values[0] {
+			if character < '0' || character > '9' {
+				return 0, releases.ErrInput
+			}
+		}
+		value, err := strconv.Atoi(values[0])
+		if err != nil || value < 1 {
+			return 0, releases.ErrInput
+		}
+		return value, nil
+	}
+	page, err := parse("page", 1)
+	if err != nil {
+		return 0, 0, err
+	}
+	pageSize, err := parse("pageSize", releases.DefaultHistoryPageSize)
+	if err != nil || pageSize > releases.MaxHistoryPageSize || int64(page-1) > (1<<63-1)/int64(pageSize) {
+		return 0, 0, releases.ErrInput
+	}
+	return page, pageSize, nil
 }
 
 func androidReleasesReady(deps Dependencies, w http.ResponseWriter, r *http.Request) bool {

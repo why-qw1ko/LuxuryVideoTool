@@ -199,7 +199,7 @@ async function uploadAdminRelease(){
     $('#admin-release-apk').value='';
     $('#admin-release-progress').value=100;
     $('#admin-release-progress-text').textContent='APK 校验完成';
-    adminReleaseStatus(restoredPolicy?'APK 已生成草稿，已保留未保存的更新策略。编辑更新说明，并保存草稿和当前更新策略后发布。':'APK 已生成草稿。编辑更新说明并保存，然后发布。');
+    adminReleaseStatus(restoredPolicy?'APK 已上传，请保存更新日志和当前策略后发布。':'APK 已上传，填写更新日志后发布。');
   },true);
 }
 
@@ -225,9 +225,9 @@ async function publishAdminRelease(){
   if(!draft||adminReleaseDirty)return;
   if(adminReleasePolicyChanged()){adminReleaseStatus('请先保存当前更新策略再发布。',true);return}
   const policy=adminReleasePolicyValues(adminReleaseData.release);
-  const policySummary=policy.pushDisabled?'当前已取消推送，发布后也不会弹出更新提示。':policy.forceUpdate?'旧版本用户需要更新后继续使用。':'旧版本用户可以取消更新。';
+  const policySummary=policy.pushDisabled?'当前已取消推送。':policy.forceUpdate?'当前已开启强制更新。':'当前为可选更新。';
   return runAdminReleaseOperation('等待确认发布…',async operation=>{
-    const accepted=await confirmDialog({title:'发布安卓版本',message:`确认发布 ${draft.versionName}（${draft.versionCode}）？发布后沿用当前更新策略。${policySummary}`,confirmText:'发布',danger:policy.forceUpdate&&!policy.pushDisabled});
+    const accepted=await confirmDialog({title:'发布安卓版本',message:`确认发布 ${draft.versionName}（${draft.versionCode}）？沿用当前更新策略并保存发布记录。${policySummary}`,confirmText:'发布',danger:policy.forceUpdate&&!policy.pushDisabled});
     if(!accepted||!operation.current()){
       if(operation.current())adminReleaseStatus('已取消发布。');return;
     }
@@ -235,7 +235,7 @@ async function publishAdminRelease(){
     const data=await api(`${androidReleaseBase}/publish`,{method:'POST',body:JSON.stringify({draftId:draft.id}),signal:operation.controller.signal});
     if(!operation.current())return;
     renderAdminReleases(data);
-    adminReleaseStatus('安卓版本已发布。');
+    adminReleaseStatus('安卓版本已发布，记录已归档。');
   });
 }
 
@@ -248,7 +248,7 @@ async function saveAdminReleasePolicy(){
   return runAdminReleaseOperation('正在更新发布策略…',async operation=>{
     try{
       if(policy.forceUpdate&&!policy.pushDisabled&&(!release.forceUpdate||release.pushDisabled)){
-        const accepted=await confirmDialog({title:'开启强制更新',message:`旧于 ${release.versionName}（${release.versionCode}）的客户端需要更新后才能继续使用。确认开启？`,confirmText:'开启',danger:true});
+        const accepted=await confirmDialog({title:'开启强制更新',message:`开启后，用户须更新至 ${release.versionName} 才能继续使用。`,confirmText:'开启',danger:true});
         if(!accepted||!operation.current()){
           if(operation.current()){restoreAdminReleasePolicy();adminReleaseStatus('已取消修改发布策略。')}return;
         }

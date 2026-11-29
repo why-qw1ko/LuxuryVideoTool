@@ -3,6 +3,7 @@ package com.buleng.luxuryvideo.ui
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -161,12 +162,18 @@ fun CaptureScreen(state: CaptureUiState, vm: CaptureViewModel, onHistory: () -> 
                         modes.forEach { (id, icon, label) ->
                             val selected = action == id
                             val enabled = id in allowedActions && !state.busy
-                            val color = if (!enabled) MaterialTheme.colorScheme.outline
-                                else if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            val color by animateColorAsState(
+                                if (!enabled) MaterialTheme.colorScheme.outline else if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tween(if (motion) 160 else 0), label = "capture mode tint",
+                            )
+                            val background by animateColorAsState(
+                                if (selected) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
+                                tween(if (motion) 160 else 0), label = "capture mode background",
+                            )
                             Row(
                                 (if (selected) Modifier.weight(1f) else Modifier.width(48.dp))
                                     .heightIn(min = 48.dp).clip(RoundedCornerShape(9.dp))
-                                    .background(if (selected) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent)
+                                    .background(background)
                                     .selectable(selected, enabled = enabled, role = Role.RadioButton) { action = id }
                                     .semantics(mergeDescendants = true) { contentDescription = label }
                                     .padding(horizontal = if (selected) 8.dp else 0.dp, vertical = 10.dp),
@@ -187,6 +194,7 @@ fun CaptureScreen(state: CaptureUiState, vm: CaptureViewModel, onHistory: () -> 
                             "full" -> "识别背景音中的语音并生成文案，同时保留媒体。"
                             else -> "下载作品图片、视频和配乐。"
                         },
+                        modifier = Modifier.arcoPageMotion(action, direction = 0),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (usage == null) {
@@ -265,8 +273,8 @@ fun CaptureScreen(state: CaptureUiState, vm: CaptureViewModel, onHistory: () -> 
                 item(key = "recent_heading") {
                     SectionHeading("最近任务") { ArcoIconButton("arrow", "查看全部历史", onClick = onHistory) }
                 }
-                itemsIndexed(state.jobs.take(3), key = { _, job -> "recent_${job.id}" }) { _, job ->
-                    JobCard(job, state.preferences.serverUrl) { vm.openJob(job.id) }
+                itemsIndexed(state.jobs.take(3), key = { _, job -> "recent_${job.id}" }) { index, job ->
+                    EnterContent(index) { JobCard(job, state.preferences.serverUrl) { vm.openJob(job.id) } }
                 }
             }
             item { Spacer(Modifier.height(4.dp)) }
@@ -289,6 +297,7 @@ fun SettingSwitch(title: String, description: String, value: Boolean, onValueCha
 fun HistoryScreen(state: CaptureUiState, vm: CaptureViewModel) {
     var deleteCandidate by remember { mutableStateOf<CaptureJob?>(null) }
     var query by rememberSaveable(state.query) { mutableStateOf(state.query) }
+    val filterMotionKey = remember(state.query, state.statusFilter, state.actionFilter) { Triple(state.query, state.statusFilter, state.actionFilter) }
     val statuses = listOf("" to "全部", "processing" to "处理中", "completed" to "已完成", "failed" to "失败", "queued" to "排队中", "retry_wait" to "等待重试", "cancelled" to "已取消")
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -297,7 +306,7 @@ fun HistoryScreen(state: CaptureUiState, vm: CaptureViewModel) {
         ) {
             item {
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("共 ${state.totalJobs} 个任务", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("共 ${state.totalJobs} 个任务", Modifier.weight(1f).arcoPageMotion(filterMotionKey, direction = 0), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = { vm.loadJobs(query = query) }, enabled = !state.loading) {
                         if (state.loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         else ArcoIcon("refresh", size = 16.dp, tint = MaterialTheme.colorScheme.primary)
@@ -327,17 +336,21 @@ fun HistoryScreen(state: CaptureUiState, vm: CaptureViewModel) {
             if (state.loading && state.jobs.isEmpty()) item { LoadingCards() }
             else if (state.jobs.isEmpty()) item {
                 val unfiltered = query.isBlank() && state.statusFilter.isBlank() && state.actionFilter.isBlank()
-                EmptyState(if (unfiltered) "暂无任务" else "没有匹配的任务", if (unfiltered) "粘贴作品链接以创建任务。" else "调整筛选条件后重试。", icon = "search")
+                Box(Modifier.arcoPageMotion(filterMotionKey, direction = 0)) {
+                    EmptyState(if (unfiltered) "暂无任务" else "没有匹配的任务", if (unfiltered) "粘贴作品链接以创建任务。" else "调整筛选条件后重试。", icon = "search")
+                }
             }
             itemsIndexed(state.jobs, key = { _, job -> job.id }, contentType = { _, _ -> "job" }) { index, job ->
                 val corners = RoundedCornerShape(
                     topStart = if (index == 0) 12.dp else 0.dp, topEnd = if (index == 0) 12.dp else 0.dp,
                     bottomStart = if (index == state.jobs.lastIndex) 12.dp else 0.dp, bottomEnd = if (index == state.jobs.lastIndex) 12.dp else 0.dp,
                 )
-                Surface(shape = corners, color = MaterialTheme.colorScheme.surface) {
-                    Column {
-                        JobCard(job, state.preferences.serverUrl, onLongClick = { deleteCandidate = job }) { vm.openJob(job.id) }
-                        if (index < state.jobs.lastIndex) HorizontalDivider(Modifier.padding(start = 76.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                EnterContent(index) {
+                    Surface(shape = corners, color = MaterialTheme.colorScheme.surface) {
+                        Column {
+                            JobCard(job, state.preferences.serverUrl, onLongClick = { deleteCandidate = job }) { vm.openJob(job.id) }
+                            if (index < state.jobs.lastIndex) HorizontalDivider(Modifier.padding(start = 76.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                     }
                 }
             }
@@ -364,6 +377,7 @@ fun HistoryScreen(state: CaptureUiState, vm: CaptureViewModel) {
     deleteCandidate?.let { selected ->
         val current = state.jobs.firstOrNull { it.id == selected.id } ?: selected
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { deleteCandidate = null },
             title = { Text(if (current.terminal) "删除任务？" else "任务仍在处理中") },
             text = {
@@ -396,6 +410,7 @@ fun JobCard(job: CaptureJob, server: String, onLongClick: (() -> Unit)? = null, 
         "cancelled" -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.primary
     }
+    val animatedStatusColor by animateColorAsState(statusColor, tween(if (motion) 160 else 0), label = "job status tint")
     Surface(modifier = Modifier.fillMaxWidth().padding(2.dp).heightIn(min = 80.dp), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surface) {
         Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = if (onLongClick != null) "删除任务" else null).padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (job.coverUrl.isNotBlank()) RemoteImage(coverUrl, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)), description = "作品封面", maxDimension = 160)
@@ -409,7 +424,7 @@ fun JobCard(job: CaptureJob, server: String, onLongClick: (() -> Unit)? = null, 
                 if (progress != null) LinearProgressIndicator(progress = { progress.value.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(2.dp), color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(statusLabel(job.status), style = MaterialTheme.typography.labelSmall, color = statusColor)
+                Text(statusLabel(job.status), modifier = Modifier.arcoPageMotion(job.status, direction = 0), style = MaterialTheme.typography.labelSmall, color = animatedStatusColor)
                 if (!job.terminal) Text("${job.progress}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

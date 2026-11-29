@@ -55,6 +55,7 @@ sealed interface NativeEvent {
         val local: Boolean = false,
         val downloadId: Long? = null,
     ) : NativeEvent
+    data class Toast(val message: String, val sessionEpoch: Long) : NativeEvent
     data object RequestNotifications : NativeEvent
 }
 
@@ -458,7 +459,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             val response = guardedRequest(if (action == "delete") "DELETE" else "POST", path)
             if (action == "delete") {
                 if (state.value.selectedJob?.id == jobId) closeJob()
-                mutableState.update { it.copy(jobs = it.jobs.filterNot { job -> job.id == jobId }, notice = "任务及关联文件已删除") }
+                mutableState.update { it.copy(jobs = it.jobs.filterNot { job -> job.id == jobId }) }
+                nativeEvents.send(NativeEvent.Toast("任务删除成功", epoch))
             } else {
                 response.optJSONObject("job")?.let { raw ->
                     val job = CaptureJob.parse(raw)
@@ -787,8 +789,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     fun removeDownload(id: Long, deleteLocalFile: Boolean = false) {
         if (mutableDownloads.value.none { it.id == id && !it.active }) return
+        val currentEpoch = epoch
         launchRequest(markBusy = false) {
             systemDownloads.removeRecord(id, deleteLocalFile)
+            if (currentEpoch != epoch) return@launchRequest
+            nativeEvents.send(NativeEvent.Toast(if (deleteLocalFile) "下载记录及本地文件已删除" else "下载记录已移除", currentEpoch))
             refreshDownloads()
         }
     }
@@ -852,6 +857,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissPreview() { previewGeneration++ }
+
+    fun isCurrentToast(event: NativeEvent.Toast): Boolean =
+        state.value.session != null && event.sessionEpoch == epoch
 
     fun isPreviewSessionCurrent(event: NativeEvent.Preview): Boolean = state.value.session != null &&
         event.sessionEpoch == epoch && event.detailVersion == detailGeneration

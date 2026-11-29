@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -138,6 +139,7 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
                     if (mediaExpired) "服务器媒体已到期（${formatTime(mediaExpiresAt)}），任务文案仍可查看。"
                     else "服务器媒体保留至 ${formatTime(mediaExpiresAt)}，到期后自动清理。任务文案仍可在历史中查看。",
                     error = mediaExpired,
+                    icon = null,
                 )
                 if (admin) InfoBanner("正在以管理员身份查看任务。", icon = "shield")
             }
@@ -312,7 +314,7 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
                 MetaLine("最近更新", formatTime(job.updatedAt))
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).arcoPageMotion(job.terminal, direction = 0), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (job.canCancel) ArcoButton("取消任务", icon = "stop", kind = ArcoButtonKind.Secondary, enabled = !state.busy) { confirmation = "cancel" }
             if (job.canRetry) ArcoButton("重新尝试", icon = "refresh", enabled = !state.busy) { vm.jobAction(job.id, "retry", admin) }
             if (job.terminal) ArcoButton("删除任务", icon = "trash", kind = ArcoButtonKind.Danger, enabled = !state.busy) { confirmation = "delete" }
@@ -321,6 +323,7 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
     }
     if (confirmation == "external") {
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { confirmation = null },
             title = { Text("跳转原作品？") },
             text = {
@@ -342,6 +345,7 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
     } else if (confirmation != null) {
         val deleting = confirmation == "delete"
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { confirmation = null },
             title = { Text(if (deleting) "删除这个任务？" else "取消当前任务？") },
             text = { Text(if (deleting) "任务记录和服务器上的相关文件会一起删除，此操作无法撤销。" else "服务器将停止这个任务，之后可以在任务详情重新尝试。") },
@@ -353,6 +357,7 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
 
 @Composable
 private fun JobTimeline(job: CaptureJob) {
+    val motion = LocalMotionEnabled.current
     val stages = when (job.action) {
         "info" -> listOf("queued", "resolving", "completed")
         "download" -> listOf("queued", "resolving", "downloading", "completed")
@@ -365,7 +370,10 @@ private fun JobTimeline(job: CaptureJob) {
             val done = job.status == "completed" || current > index
             val active = current == index
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                val color = if (done) ArcoGreen else if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                val color by animateColorAsState(
+                    if (done) ArcoGreen else if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    tween(if (motion) 160 else 0), label = "timeline stage tint",
+                )
                 Box(Modifier.size(17.dp).background(color.copy(alpha = .1f), CircleShape), contentAlignment = Alignment.Center) {
                     if (done) ArcoIcon("check", size = 11.dp, tint = color)
                     else Box(Modifier.size(if (active) 6.dp else 4.dp).background(color, CircleShape))
@@ -381,14 +389,14 @@ fun ResultTextCard(title: String, text: String, collapsed: Boolean = false) {
     val context = LocalContext.current
     val motion = LocalMotionEnabled.current
     var expanded by remember(text) { mutableStateOf(!collapsed && text.length < 1200) }
-    ArcoCard(modifier = Modifier.animateContentSize(tween(if (motion) 280 else 0))) {
+    ArcoCard(modifier = if (text.length <= 1200) Modifier.animateContentSize(tween(if (motion) 180 else 0)) else Modifier) {
         SectionHeading(title, "${text.length} 字") {
             Row {
                 ArcoIconButton("copy", "复制$title") { copyText(context, title, text) }
                 ArcoIconButton("send", "分享$title") { shareText(context, text) }
             }
         }
-        SelectionContainer {
+        SelectionContainer(Modifier.arcoPageMotion(expanded, direction = 0)) {
             Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = if (expanded) Int.MAX_VALUE else 7, overflow = TextOverflow.Ellipsis)
         }
         if (text.length > 300 || collapsed) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起内容" else "展开全文") }

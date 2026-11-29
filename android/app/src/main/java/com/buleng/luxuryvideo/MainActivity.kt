@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.events.collect { event ->
                     when (event) {
                         is NativeEvent.Preview -> if (!viewModel.appUpdates.state.value.forced && viewModel.isCurrentPreview(event)) preview = event
+                        is NativeEvent.Toast -> if (viewModel.isCurrentToast(event)) Toast.makeText(this@MainActivity, event.message, Toast.LENGTH_SHORT).show()
                         NativeEvent.RequestNotifications -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                         ) {

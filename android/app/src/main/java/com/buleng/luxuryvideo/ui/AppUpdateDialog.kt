@@ -1,5 +1,6 @@
 package com.buleng.luxuryvideo.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,32 +50,40 @@ fun AppUpdateDialog(state: AppUpdateState, controller: AppUpdateController) {
         ),
     ) {
         Surface(
-            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 20.dp),
-            shape = RoundedCornerShape(24.dp),
-            tonalElevation = 6.dp,
+            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 20.dp).arcoDialogMotion(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 0.dp,
         ) {
             Column(
                 Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                Text(
-                    if (release != null) "发现新版本 ${release.versionName}" else "检查更新",
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                if (release != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("${state.currentVersion.name} → ${release.versionName}", style = MaterialTheme.typography.titleMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (release != null) "发现新版本 ${release.versionName}" else "检查更新",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    if (release != null) {
+                        Text("${state.currentVersion.name} → ${release.versionName}",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                         Text(
                             "安装包 ${formatBytes(release.size)}" + if (state.forced) " · 请更新后继续使用" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+                if (release != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("更新日志", style = MaterialTheme.typography.titleSmall)
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f)),
+                            tonalElevation = 0.dp,
                         ) {
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 160.dp),
@@ -107,7 +116,7 @@ fun AppUpdateDialog(state: AppUpdateState, controller: AppUpdateController) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("正在校验安装包…", style = MaterialTheme.typography.bodySmall)
                 }
-                state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 state.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 if (state.browserRequired && state.message == null && state.error == null) {
                     Text("当前应用无法直接覆盖更新，请先通过浏览器下载安装包，再卸载旧应用并安装新版；卸载会清除本机数据。",

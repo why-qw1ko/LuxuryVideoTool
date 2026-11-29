@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,6 +55,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +83,23 @@ import com.buleng.luxuryvideo.ui.theme.LocalMotionEnabled
 import com.buleng.luxuryvideo.ui.theme.LuxuryVideoAppTheme
 
 private data class WorkspaceTab(val label: String, val icon: String, val id: Int)
+
+private class WorkspaceMotionHistory(var screen: String? = null)
+
+private fun workspaceMotionDirection(previous: String?, screen: String): Int {
+    if (previous == null || previous in setOf("initializing", "login") || screen == "login") return 0
+    fun depth(route: String) = when {
+        route.startsWith("account-") -> 2
+        route.startsWith("job-") -> 1
+        else -> 0
+    }
+    val depthChange = depth(screen).compareTo(depth(previous))
+    if (depthChange != 0) return depthChange
+    if (previous.startsWith("tab-") && screen.startsWith("tab-")) {
+        return screen.removePrefix("tab-").toInt().compareTo(previous.removePrefix("tab-").toInt())
+    }
+    return 1
+}
 
 @Composable
 fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
@@ -231,7 +250,10 @@ fun CaptureApp(state: CaptureUiState, vm: CaptureViewModel) {
                     accountSection != null -> "account-$accountSection"
                     else -> "tab-$selectedTab"
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                val motionHistory = remember { WorkspaceMotionHistory() }
+                val motionDirection = remember(screen) { workspaceMotionDirection(motionHistory.screen, screen) }
+                SideEffect { motionHistory.screen = screen }
+                Box(Modifier.weight(1f).fillMaxHeight().arcoPageMotion("${state.session?.id}-$screen", motionDirection)) {
                     when {
                         screen == "initializing" -> StartupScreen()
                         screen == "login" -> LoginScreen(state, vm)
@@ -277,11 +299,13 @@ private fun WorkspaceHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             if (detail) ArcoIconButton("back", "返回", onClick = onBack)
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(title, Modifier.weight(1f).arcoPageMotion(title, direction = 0), style = MaterialTheme.typography.titleLarge)
             if (serverOnline == false) Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.error, CircleShape))
-            if (onDownloads != null) ArcoIconButton("download", "下载管理", onClick = onDownloads)
-            if (onRefresh != null) ArcoIconButton("refresh", "刷新", enabled = !refreshing, onClick = onRefresh)
-            else if (!detail) ArcoIconButton(if (dark) "sun" else "moon", if (dark) "切换为浅色主题" else "切换为深色主题", onClick = onToggleTheme)
+            if (onDownloads != null || onRefresh != null || !detail) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onDownloads != null) ArcoIconButton("download", "下载管理", onClick = onDownloads)
+                if (onRefresh != null) ArcoIconButton("refresh", "刷新", enabled = !refreshing, onClick = onRefresh)
+                else if (!detail) ArcoIconButton(if (dark) "sun" else "moon", if (dark) "切换为浅色主题" else "切换为深色主题", onClick = onToggleTheme)
+            }
         }
     }
 }
@@ -341,8 +365,11 @@ fun ArcoInput(
 
 @Composable
 fun ChoicePill(label: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, icon: String? = null, centerContent: Boolean = false, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     FilterChip(
-        selected = selected, onClick = onClick, enabled = enabled, modifier = modifier.height(if (centerContent) 64.dp else 42.dp),
+        selected = selected, onClick = onClick, enabled = enabled,
+        modifier = modifier.height(if (centerContent) 64.dp else 42.dp).arcoPressMotion(interaction, enabled),
+        interactionSource = interaction,
         label = {
             if (centerContent) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (icon != null) ArcoIcon(icon, size = 18.dp, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -385,7 +412,7 @@ private fun StartupScreen() {
 private fun LoginScreen(state: CaptureUiState, vm: CaptureViewModel) {
     val motion = LocalMotionEnabled.current
     var cdkLogin by rememberSaveable { mutableStateOf(false) }
-    var server by rememberSaveable(state.preferences.serverUrl) { mutableStateOf(state.preferences.serverUrl) }
+    var server by rememberSaveable(state.preferences.serverUrl) { mutableStateOf(state.preferences.serverUrl.ifBlank { "http://121.4.98.92:7788/" }) }
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }

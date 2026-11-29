@@ -3,14 +3,15 @@ package com.buleng.luxuryvideo.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +68,7 @@ import com.buleng.luxuryvideo.ui.theme.LocalMotionEnabled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -93,14 +97,29 @@ fun ArcoCard(
 @Composable
 fun EnterContent(index: Int = 0, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val motion = LocalMotionEnabled.current
-    if (!motion || index != 0) {
+    var shown by rememberSaveable { mutableStateOf(!motion || index !in 0..5) }
+    if (index !in 0..5) {
         Box(modifier) { content() }
         return
     }
-    var visible by remember { mutableStateOf(false) }
-    val opacity = animateFloatAsState(if (visible) 1f else 0f, tween(160), label = "content fade")
-    LaunchedEffect(Unit) { visible = true }
-    Box(modifier.graphicsLayer { alpha = opacity.value }) { content() }
+    val progress = remember { Animatable(if (shown || !motion) 1f else 0f) }
+    val distance = with(LocalDensity.current) { 6.dp.toPx() }
+    LaunchedEffect(motion) {
+        if (!motion) {
+            shown = true
+            progress.snapTo(1f)
+        } else if (!shown) {
+            shown = true
+            delay(index * 20L)
+            progress.animateTo(1f, tween(180))
+        }
+    }
+    val entrance = if (!motion) modifier else modifier.graphicsLayer {
+        val fraction = progress.value
+        alpha = fraction
+        translationY = distance * (1f - fraction)
+    }
+    Box(entrance) { content() }
 }
 
 enum class ArcoButtonKind { Primary, Secondary, Danger }
@@ -116,20 +135,13 @@ fun ArcoButton(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val motion = LocalMotionEnabled.current
-    val scale = animateFloatAsState(
-        if (pressed && motion) .98f else 1f,
-        tween(if (motion) 100 else 0),
-        label = "button press",
-    )
-    val buttonModifier = modifier.graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
-    }.defaultMinSize(minHeight = 48.dp)
+    val buttonModifier = modifier.arcoPressMotion(interaction, enabled && !loading).defaultMinSize(minHeight = 48.dp)
     val content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-        if (loading) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = androidx.compose.material3.LocalContentColor.current)
-        else if (icon != null) ArcoIcon(icon, size = 18.dp, tint = androidx.compose.material3.LocalContentColor.current)
+        if (loading) {
+            if (motion) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = androidx.compose.material3.LocalContentColor.current)
+            else CircularProgressIndicator(progress = { .72f }, modifier = Modifier.size(17.dp), strokeWidth = 2.dp, color = androidx.compose.material3.LocalContentColor.current)
+        } else if (icon != null) ArcoIcon(icon, size = 18.dp, tint = androidx.compose.material3.LocalContentColor.current)
         if (loading || icon != null) Spacer(Modifier.width(8.dp))
         Text(text, style = MaterialTheme.typography.labelLarge)
     }
@@ -156,7 +168,9 @@ fun ArcoButton(
 
 @Composable
 fun ArcoIconButton(icon: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).semantics { contentDescription = label }) {
+    val interaction = remember { MutableInteractionSource() }
+    IconButton(onClick = onClick, enabled = enabled, interactionSource = interaction,
+        modifier = Modifier.size(48.dp).arcoPressMotion(interaction, enabled).semantics { contentDescription = label }) {
         ArcoIcon(icon, tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline)
     }
 }
@@ -173,7 +187,7 @@ fun SectionHeading(title: String, subtitle: String? = null, trailing: (@Composab
 }
 
 @Composable
-fun InfoBanner(text: String, error: Boolean = false, icon: String = if (error) "alert" else "info") {
+fun InfoBanner(text: String, error: Boolean = false, icon: String? = if (error) "alert" else "info") {
     val colors = MaterialTheme.colorScheme
     val tone = if (error) colors.error else colors.primary
     Row(
@@ -182,7 +196,7 @@ fun InfoBanner(text: String, error: Boolean = false, icon: String = if (error) "
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        ArcoIcon(icon, size = 18.dp, tint = tone)
+        if (icon != null) ArcoIcon(icon, size = 18.dp, tint = tone)
         Text(text, style = MaterialTheme.typography.bodySmall, color = if (error) colors.onErrorContainer else colors.onPrimaryContainer)
     }
 }
@@ -220,13 +234,16 @@ fun actionLabel(action: String): String = when (action) {
 
 @Composable
 fun StatusBadge(status: String) {
-    val color = when (status) {
+    val targetColor = when (status) {
         "completed" -> ArcoGreen
         "failed" -> MaterialTheme.colorScheme.error
         "cancelled" -> MaterialTheme.colorScheme.onSurfaceVariant
         "retry_wait" -> ArcoOrange
         else -> MaterialTheme.colorScheme.primary
     }
+    val motion = LocalMotionEnabled.current
+    val animatedColor = animateColorAsState(targetColor, tween(if (motion) 180 else 0), label = "status color")
+    val color = if (motion) animatedColor.value else targetColor
     Row(
         Modifier.clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = .08f)).padding(horizontal = 9.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
@@ -289,6 +306,7 @@ fun RemoteImage(
 ) {
     val targetSize = maxDimension.coerceIn(64, 4096)
     val cacheKey = "$targetSize:$url"
+    val cachedAtEntry = remember(cacheKey) { imageCache.get(cacheKey) != null }
     val reportError by rememberUpdatedState(onError)
     val bitmap by produceState<Bitmap?>(imageCache.get(cacheKey), cacheKey) {
         value = imageCache.get(cacheKey)
@@ -344,7 +362,7 @@ fun RemoteImage(
     }
     val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-        if (imageBitmap != null) Image(imageBitmap, description, Modifier.fillMaxSize(), contentScale = contentScale)
+        if (imageBitmap != null) Image(imageBitmap, description, Modifier.fillMaxSize().arcoFadeIn(cacheKey, enabled = !cachedAtEntry), contentScale = contentScale)
         else ArcoIcon("image", tint = MaterialTheme.colorScheme.outline, size = 25.dp)
     }
 }

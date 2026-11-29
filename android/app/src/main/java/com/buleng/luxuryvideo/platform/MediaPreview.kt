@@ -21,11 +21,15 @@ import android.view.Surface
 import android.view.TextureView
 import android.widget.SeekBar
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -123,6 +127,8 @@ import com.buleng.luxuryvideo.PreviewItem
 import com.buleng.luxuryvideo.data.formatBytes
 import com.buleng.luxuryvideo.ui.ArcoIcon
 import com.buleng.luxuryvideo.ui.RemoteImage
+import com.buleng.luxuryvideo.ui.arcoPageMotion
+import com.buleng.luxuryvideo.ui.arcoPressMotion
 import com.buleng.luxuryvideo.ui.theme.LocalMotionEnabled
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -150,6 +156,7 @@ fun MediaPreview(event: NativeEvent.Preview, onDismiss: () -> Unit, onRetry: (Na
     val initialPage = event.galleryIndex.coerceIn(0, gallery.lastIndex)
     val pager = rememberPagerState(initialPage = initialPage) { gallery.size }
     val scope = rememberCoroutineScope()
+    val motion = LocalMotionEnabled.current
     var zoomedPage by remember(event) { mutableStateOf<Int?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     val showGalleryNavigation = gallery.size > 1 && !fullscreen
@@ -235,11 +242,17 @@ fun MediaPreview(event: NativeEvent.Preview, onDismiss: () -> Unit, onRetry: (Na
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         PreviewIconButton("back", "上一项", enabled = pager.currentPage > 0 && !pager.isScrollInProgress) {
-                            scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
+                            scope.launch {
+                                if (motion) pager.animateScrollToPage(pager.currentPage - 1)
+                                else pager.scrollToPage(pager.currentPage - 1)
+                            }
                         }
                         Text("${pager.currentPage + 1} / ${gallery.size}", modifier = Modifier.weight(1f), textAlign = TextAlign.Center, color = Color.White.copy(alpha = .8f), style = MaterialTheme.typography.labelLarge)
                         PreviewIconButton("arrow", "下一项", enabled = pager.currentPage < gallery.lastIndex && !pager.isScrollInProgress) {
-                            scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
+                            scope.launch {
+                                if (motion) pager.animateScrollToPage(pager.currentPage + 1)
+                                else pager.scrollToPage(pager.currentPage + 1)
+                            }
                         }
                     }
                 }
@@ -286,9 +299,15 @@ private fun PreviewControlButton(
     onClick: () -> Unit,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
-        modifier.clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label },
+        modifier.arcoPressMotion(interactionSource, enabled).clip(CircleShape).clickable(
+            interactionSource = interactionSource,
+            indication = LocalIndication.current,
+            enabled = enabled,
+            role = Role.Button,
+            onClick = onClick,
+        ).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
         content = content,
     )
@@ -360,7 +379,7 @@ private fun ImagePreview(event: NativeEvent.Preview, retry: () -> Unit, modifier
                     bitmap = image.asImageBitmap(),
                     contentDescription = event.file.name,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                    modifier = Modifier.fillMaxSize().arcoPageMotion(image, direction = 0).graphicsLayer {
                         scaleX = scale
                         scaleY = scale
                         translationX = offset.x
@@ -438,8 +457,8 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
         AnimatedVisibility(
             visible = !audio && !playback.hasFirstFrame && playback.error == null,
             modifier = Modifier.fillMaxSize(),
-            enter = fadeIn(tween(if (motion) 120 else 0)),
-            exit = fadeOut(tween(if (motion) 220 else 0)),
+            enter = if (motion) fadeIn(tween(120)) else EnterTransition.None,
+            exit = if (motion) fadeOut(tween(220)) else ExitTransition.None,
         ) { VideoPoster(event, loading = true) }
         if (playback.error == null) {
             Box(Modifier.fillMaxSize().pointerInput(playback, controlsVisible) {
@@ -468,8 +487,8 @@ private fun PlayerPreview(event: NativeEvent.Preview, audio: Boolean, retry: () 
         AnimatedVisibility(
             visible = controlsVisible && playback.ready && !playback.loading && !playback.buffering && playback.error == null,
             modifier = Modifier.align(if (audio) Alignment.BottomCenter else Alignment.Center).padding(bottom = if (audio) 150.dp else 0.dp),
-            enter = fadeIn(tween(if (motion) 180 else 0)),
-            exit = fadeOut(tween(if (motion) 180 else 0)),
+            enter = if (motion) fadeIn(tween(180)) else EnterTransition.None,
+            exit = if (motion) fadeOut(tween(180)) else ExitTransition.None,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
                 PreviewSeekButton(forward = false, enabled = playback.duration > 0) { playback.seekBy(-10_000); showControls() }

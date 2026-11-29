@@ -165,6 +165,7 @@
           <button type="button" data-admin-view="providers"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4m4-7v10m4-14v18m4-14v10m4-7v4"/></svg>转写服务</button>
           <button type="button" data-admin-view="password"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>修改密码</button>
           <button type="button" data-admin-view="releases"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4"/></svg>安卓发版</button>
+          <button type="button" data-admin-view="release-history" aria-controls="admin-view-release-history"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.6 6.4M3 4v7h7m2-4v5l3 2"/></svg>版本历史</button>
           <button type="button" data-admin-view="api-catalog" aria-controls="admin-view-api-catalog"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2ZM8 7h8m-8 4h8"/></svg>接口文档</button>
         </nav>
         <div class="admin-sidebar-foot">
@@ -434,7 +435,7 @@
 
         <section id="admin-view-releases" class="admin-view panel hidden" aria-labelledby="admin-release-heading" aria-busy="false">
           <div class="admin-head">
-            <div><h2 id="admin-release-heading" tabindex="-1">安卓发版</h2><p class="meta">上传已签名的 APK，保存更新说明后发布。安卓进入应用时自动检查新版本。</p></div>
+            <div><h2 id="admin-release-heading" tabindex="-1">安卓发版</h2><p class="meta">上传 APK，填写更新日志后发布。</p></div>
             <button id="admin-release-refresh" class="ghost" type="button">重新加载</button>
           </div>
           <p id="admin-release-status" class="meta" role="status" aria-live="polite"></p>
@@ -451,12 +452,12 @@
                   <label class="release-switch">浏览器下载<input id="admin-release-browser" type="checkbox" role="switch" aria-describedby="admin-release-browser-label"></label>
                   <p id="admin-release-browser-label" class="meta" aria-live="polite">尚未发布安卓版本</p>
                   <label for="admin-release-in-app-url">应用内下载直链<input id="admin-release-in-app-url" type="url" maxlength="2048" placeholder="https://example.com/app.apk" aria-describedby="admin-release-in-app-help"></label>
-                  <p id="admin-release-in-app-help" class="meta">留空使用已上传 APK 的下载链接。自定义直链须指向与已上传安装包完全相同的 APK，应用内下载仍校验文件大小和 SHA-256。</p>
+                  <p id="admin-release-in-app-help" class="meta">留空使用上传的 APK；自定义直链须指向相同安装包。</p>
                   <label for="admin-release-browser-url">浏览器下载链接<input id="admin-release-browser-url" type="url" maxlength="2048" placeholder="https://example.com/app.apk" aria-describedby="admin-release-browser-help"></label>
-                  <p id="admin-release-browser-help" class="meta">留空使用当前 APK 的下载链接。关闭浏览器下载时支持应用内下载安装，并保留浏览器备用入口；开启后仅通过浏览器下载。</p>
+                  <p id="admin-release-browser-help" class="meta">留空使用上传的 APK。开启后仅通过浏览器下载。</p>
                   <label class="release-switch">取消推送<input id="admin-release-push-disabled" type="checkbox" role="switch" aria-describedby="admin-release-push-label"></label>
                   <p id="admin-release-push-label" class="meta" aria-live="polite">尚未发布安卓版本</p>
-                  <p class="meta">取消推送开启后，即使版本较旧或强制更新已开启，也不再提示更新。调整后点击“保存当前更新策略”，客户端下次启动或手动检查时生效。</p>
+                  <p class="meta">取消推送后不显示更新提示。保存策略后，客户端下次检查时生效。</p>
                   <div class="release-actions"><button id="admin-release-policy-save" class="ghost" type="submit" disabled>保存当前更新策略</button></div>
                 </fieldset>
               </form>
@@ -466,19 +467,35 @@
               <div id="admin-release-draft"><p class="meta">上传 APK 后生成草稿，版本号和包名自动读取。</p></div>
               <form id="admin-release-upload-form" class="release-form">
                 <label for="admin-release-apk">选择安装包<input id="admin-release-apk" type="file" accept=".apk,application/vnd.android.package-archive" required></label>
-                <p class="meta">最大 256 MB。每次上传会替换待发布草稿；当前已发布版本保持可用。</p>
+                <p class="meta">最大 256 MB，上传后替换当前草稿。</p>
                 <div class="release-actions"><button id="admin-release-upload" class="ghost" type="submit" disabled>上传 APK</button></div>
                 <div id="admin-release-upload-progress" class="release-upload-progress hidden"><progress id="admin-release-progress" max="100" value="0" aria-label="APK 上传进度"></progress><span id="admin-release-progress-text"></span></div>
               </form>
               <form id="admin-release-draft-form" class="release-form">
                 <fieldset id="admin-release-draft-fields" disabled>
                   <label for="admin-release-changelog">更新说明<textarea id="admin-release-changelog" maxlength="10000" rows="6" placeholder="说明此版本的功能变化和问题修复"></textarea></label>
-                  <p class="meta">发布后沿用“当前已发布”中的更新策略；首次发布默认支持应用内下载、关闭强制更新，正常推送。覆盖升级须使用相同包名和兼容的签名，新安装包的版本编号应递增。</p>
+                  <p class="meta">发布后沿用当前更新策略，版本信息与更新日志自动归档。</p>
                   <div class="release-actions"><button id="admin-release-save" class="ghost" type="submit">保存草稿</button><button id="admin-release-publish" class="btn-primary" type="button" disabled>发布此版本</button></div>
                 </fieldset>
               </form>
             </section>
           </div>
+        </section>
+
+        <section id="admin-view-release-history" class="admin-view admin-list-page panel hidden" aria-labelledby="admin-release-history-heading" aria-busy="false">
+          <div class="admin-head">
+            <div><h2 id="admin-release-history-heading" tabindex="-1">版本历史</h2><p class="meta">查看每次发布的版本信息与更新日志。</p></div>
+            <button id="admin-release-history-refresh" class="ghost" type="button">刷新</button>
+          </div>
+          <div class="release-history-feedback">
+            <p id="admin-release-history-status" class="meta" role="status" aria-live="polite"></p>
+            <button id="admin-release-history-retry" class="ghost hidden" type="button">重试</button>
+          </div>
+          <div id="admin-release-history-scroll" class="admin-list-viewport" tabindex="0" aria-label="版本历史列表">
+            <div id="admin-release-history-list" class="release-history-list" aria-busy="false"></div>
+          </div>
+          <div id="admin-release-history-pager" class="pager"></div>
+          <section id="admin-release-history-detail" class="release-history-detail hidden" aria-labelledby="admin-release-history-detail-heading"></section>
         </section>
 
         <section id="admin-view-api-catalog" class="admin-view panel hidden" aria-labelledby="api-catalog-heading">
@@ -564,6 +581,7 @@
   <script src="/cdks.js" defer></script>
   <script src="/api-catalog.js" defer></script>
   <script src="/app-releases.js" defer></script>
+  <script src="/app-release-history.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

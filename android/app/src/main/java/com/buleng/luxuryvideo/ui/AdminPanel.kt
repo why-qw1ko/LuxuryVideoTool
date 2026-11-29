@@ -148,7 +148,7 @@ fun AdminPanel(state: CaptureUiState, vm: CaptureViewModel, showNavigation: Bool
         Box(Modifier.fillMaxWidth().height(4.dp)) {
             if (state.adminLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f).arcoPageMotion(section, direction = 0)) {
             key(section) {
                 when (section) {
                     "overview" -> AdminOverview(state, vm)
@@ -164,6 +164,7 @@ fun AdminPanel(state: CaptureUiState, vm: CaptureViewModel, showNavigation: Bool
     }
     confirmation?.let { request ->
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { if (!state.busy) confirmation = null },
             title = { Text(request.title) },
             text = { Text(request.message) },
@@ -360,6 +361,7 @@ private fun AdminUsers(state: CaptureUiState, vm: CaptureViewModel, confirm: (Ad
     }
     if (showSessions) {
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { showSessions = false }, title = { Text("${selectedUser?.text("displayName").orEmpty()} 的会话") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -945,6 +947,7 @@ private fun AdminOperationResult(state: CaptureUiState, vm: CaptureViewModel) {
         .map { it.text("code") }.filter { it.isNotEmpty() }.distinct()
     if (codes.isNotEmpty()) {
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = vm::clearAdminResult,
             title = { Text("保存完整 CDK 密钥") },
             text = {
@@ -958,9 +961,10 @@ private fun AdminOperationResult(state: CaptureUiState, vm: CaptureViewModel) {
             dismissButton = { TextButton(onClick = vm::clearAdminResult) { Text("已保存，关闭") } },
         )
     } else if (result.has("durationMs")) {
-        AlertDialog(onDismissRequest = vm::clearAdminResult, title = { Text("连接正常") }, text = { Text("测试耗时 ${result.optLong("durationMs")} ms") }, confirmButton = { TextButton(onClick = vm::clearAdminResult) { Text("完成") } })
+        AlertDialog(modifier = Modifier.arcoDialogMotion(), onDismissRequest = vm::clearAdminResult, title = { Text("连接正常") }, text = { Text("测试耗时 ${result.optLong("durationMs")} ms") }, confirmButton = { TextButton(onClick = vm::clearAdminResult) { Text("完成") } })
     } else if (result.has("results")) {
         AlertDialog(
+            modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = vm::clearAdminResult, title = { Text("批量操作结果") },
             text = {
                 Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1047,6 +1051,7 @@ private fun AdminInput(label: String, value: String, change: (String) -> Unit, m
 @Composable
 private fun AdminFormDialog(title: String, busy: Boolean, valid: Boolean, dismiss: () -> Unit, submit: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     AlertDialog(
+        modifier = Modifier.arcoDialogMotion(),
         onDismissRequest = { if (!busy) dismiss() }, title = { Text(title) },
         text = { Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp), content = content) },
         confirmButton = { TextButton(enabled = valid && !busy, onClick = submit) { if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("确认") } },
