@@ -16,7 +16,13 @@ let pollRequestedAt={},adminStatsHaveActive=false;
 
 /* ---------- 主题（仅浅色 / 深色） ---------- */
 const THEMES=['light','dark'];
-let theme=localStorage.getItem('dc_theme');
+function readLocalSetting(key){
+  try{return localStorage.getItem(key)}catch{return null}
+}
+function writeLocalSetting(key,value){
+  try{localStorage.setItem(key,value)}catch{}
+}
+let theme=readLocalSetting('dc_theme');
 if(THEMES.indexOf(theme)<0)theme=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';
 
 const actionLabels={info:'仅解析基本信息',download:'下载媒体',transcribe:'提取文案',full:'提取内容'};
@@ -55,6 +61,8 @@ const ICONS={
   music:'<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   menu:'<line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/>',
   'arrow-up':'<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  'arrow-left':'<path d="m12 19-7-7 7-7"/><path d="M5 12h14"/>',
+  archive:'<rect x="3" y="3" width="18" height="4" rx="1"/><path d="M5 7v13h14V7"/><path d="M10 11h4"/>',
   'chevron-left':'<path d="m15 18-6-6 6-6"/>',
   'chevron-right':'<path d="m9 18 6-6-6-6"/>'
 };
@@ -112,17 +120,40 @@ async function refreshSession(){
   return refreshing.promise;
 }
 async function api(path,options={},retry=true){
-  const epoch=sessionEpoch;
-  const headers={...(options.headers||{}),'Content-Type':'application/json'};
-  if(session?.accessToken)headers.Authorization=`Bearer ${session.accessToken}`;
-  const response=await fetch(path,{...options,headers});
-  const body=await response.json().catch(()=>({}));
-  if(response.status===401&&retry&&body.error?.code!=='AUTH_INVALID_CREDENTIALS'){
-    if(epoch===sessionEpoch&&await refreshSession()&&epoch===sessionEpoch)return api(path,options,false);
-    throw new Error('登录已过期，请重新登录');
+  const epoch=sessionEpoch,controller=new AbortController(),callerSignal=options.signal;
+  let timedOut=false;
+  const aborted=new Promise((_,reject)=>{
+    controller.signal.addEventListener('abort',()=>{
+      const error=new Error(timedOut?'请求超时，请刷新核对结果后重试':'请求已取消');
+      if(!timedOut)error.name='AbortError';
+      reject(error);
+    },{once:true});
+  });
+  const cancel=()=>controller.abort();
+  callerSignal?.addEventListener('abort',cancel,{once:true});
+  if(callerSignal?.aborted)cancel();
+  // 包含读取响应、共享续期和重试；同步解析及服务商连接测试允许等待一分钟。
+  const timer=setTimeout(()=>{timedOut=true;controller.abort()},60000);
+  async function request(shouldRetry){
+    if(controller.signal.aborted)return aborted;
+    const headers={...(options.headers||{}),'Content-Type':'application/json'};
+    if(session?.accessToken)headers.Authorization=`Bearer ${session.accessToken}`;
+    const response=await fetch(path,{...options,headers,signal:controller.signal});
+    const body=await response.json().catch(()=>({}));
+    if(controller.signal.aborted)return aborted;
+    if(response.status===401&&shouldRetry&&body.error?.code!=='AUTH_INVALID_CREDENTIALS'){
+      if(epoch===sessionEpoch&&await refreshSession()&&epoch===sessionEpoch&&!controller.signal.aborted)return request(false);
+      if(controller.signal.aborted)return aborted;
+      throw new Error('登录已过期，请重新登录');
+    }
+    if(!response.ok)throw new Error(body.error?.message||`请求失败 (${response.status})`);
+    return body;
   }
-  if(!response.ok)throw new Error(body.error?.message||`请求失败 (${response.status})`);
-  return body;
+  try{return await Promise.race([request(retry),aborted])}
+  finally{
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort',cancel);
+  }
 }
 
 /* ---------- Toast 通知 ---------- */
@@ -154,7 +185,7 @@ function applyTheme(){
   t.title=theme==='dark'?'切换到浅色主题':'切换到深色主题';
   t.setAttribute('aria-label',t.title);
 }
-$('#theme-toggle').addEventListener('click',()=>{theme=theme==='dark'?'light':'dark';localStorage.setItem('dc_theme',theme);applyTheme();if(adminOpen&&adminCurrentView==='dashboard'){lastStatsSig='';loadAdminStats()}});
+$('#theme-toggle').addEventListener('click',()=>{theme=theme==='dark'?'light':'dark';writeLocalSetting('dc_theme',theme);applyTheme();if(adminOpen&&adminCurrentView==='dashboard'){lastStatsSig='';loadAdminStats()}});
 applyTheme();
 
 /* ---------- 移动端收缩侧边栏 ---------- */
@@ -442,8 +473,12 @@ function enter(value){
 $('#api-url').value=location.origin;
 if($('#current-api')){$('#current-api').textContent=location.origin;$('.foot-api').title=location.origin;}
 $('#api-form').addEventListener('submit',e=>{e.preventDefault();try{const target=normaliseAPI($('#api-url').value);if(target===location.origin)return toast('当前已打开此服务');location.assign(`${target}/`)}catch(err){toast(err.message,'error')}});
+let webDeviceId=null;
 function loginDevice(){
-  return {id:localStorage.dc_device||(localStorage.dc_device=uuidv4()),name:navigator.platform||'Web 浏览器',platform:'windows',appVersion:'web-0.1.0'};
+  const id=webDeviceId||readLocalSetting('dc_device')||uuidv4();
+  webDeviceId=id;
+  writeLocalSetting('dc_device',id);
+  return {id,name:navigator.platform||'Web 浏览器',platform:'windows',appVersion:'web-0.1.0'};
 }
 function bindPasswordToggle(inputId,buttonId,credential='密码'){
   const input=$(inputId),btn=$(buttonId);
@@ -1785,21 +1820,34 @@ async function deleteAdminUser(id,button){
     }
   }
 }
+const pendingUserAccountActions=new Set();
 async function setUserActive(id,active){
-  if(!active&&!(await confirmDialog({title:'禁用用户',message:'禁用后该用户的所有会话会立即下线且无法登录，确定？',confirmText:'禁用'})))return;
+  const epoch=sessionEpoch,key=`${epoch}:${id}`;
+  const current=()=>epoch===sessionEpoch&&adminOpen&&session?.user?.role==='admin';
+  if(!current()||pendingUserAccountActions.has(key))return;
+  pendingUserAccountActions.add(key);
   try{
+    if(!active&&!(await confirmDialog({title:'禁用用户',message:'禁用后该用户的所有会话会立即下线且无法登录，确定？',confirmText:'禁用'})))return;
+    if(!current()||adminCurrentView!=='users')return;
     await api(`/api/v1/admin/users/${encodeURIComponent(id)}/active`,{method:'PATCH',body:JSON.stringify({active})});
+    if(!current())return;
     toast(active?'已启用':'已禁用','success');await loadAdminUsers();
-  }catch(err){toast(err.message,'error')}
+  }catch(err){if(current())toast(err.message,'error')}
+  finally{pendingUserAccountActions.delete(key)}
 }
 async function resetUserPassword(id){
-  const password=await promptDialog({title:'重置密码',message:'新密码须为 6 至 12 位。该用户的所有会话将立即下线。',placeholder:'新密码',password:true,confirmText:'重置'});
-  if(password==null)return;
-  if(!validNewPassword(password))return toast('密码须为 6 至 12 位','warning');
+  const epoch=sessionEpoch,key=`${epoch}:${id}`;
+  const current=()=>epoch===sessionEpoch&&adminOpen&&session?.user?.role==='admin';
+  if(!current()||pendingUserAccountActions.has(key))return;
+  pendingUserAccountActions.add(key);
   try{
+    const password=await promptDialog({title:'重置密码',message:'新密码须为 6 至 12 位。该用户的所有会话将立即下线。',placeholder:'新密码',password:true,confirmText:'重置'});
+    if(password==null||!current()||adminCurrentView!=='users')return;
+    if(!validNewPassword(password))return toast('密码须为 6 至 12 位','warning');
     await api(`/api/v1/admin/users/${encodeURIComponent(id)}/password`,{method:'POST',body:JSON.stringify({password})});
-    toast('密码已重置，该用户会话已下线','success');
-  }catch(err){toast(err.message,'error')}
+    if(current())toast('密码已重置，该用户会话已下线','success');
+  }catch(err){if(current())toast(err.message,'error')}
+  finally{pendingUserAccountActions.delete(key)}
 }
 const pendingUserTaskLimits=new Set();
 async function setUserDailyTaskLimit(id){
@@ -2223,14 +2271,19 @@ function promptDialog(opts={}){
   });
 }
 
+const personalJobMutations=new Set();
 async function operate(id,op){
   if(adminMode)return operateAdminJob(id,op);
-  if(op==='delete'&&!(await confirmDialog({title:'删除任务',message:'确认删除该任务及其文件？此操作不可撤销。',confirmText:'删除'})))return;
-  const epoch=sessionEpoch;
+  const epoch=sessionEpoch,key=`${epoch}:${id}`;
+  const current=()=>epoch===sessionEpoch&&!!session;
+  if(!current()||!['delete','cancel','retry'].includes(op)||personalJobMutations.has(key))return;
+  personalJobMutations.add(key);
   const base=`/api/v1/jobs/${encodeURIComponent(id)}`;
   try{
+    if(op==='delete'&&!(await confirmDialog({title:'删除任务',message:'确认删除该任务及其文件？此操作不可撤销。',confirmText:'删除'})))return;
+    if(!current())return;
     const data=await api(base+(op==='delete'?'':`/${op}`),{method:op==='delete'?'DELETE':'POST'});
-    if(epoch!==sessionEpoch||!session)return;
+    if(!current())return;
     if(op==='delete'&&selectedId===id)selectJob(null);
     if(op==='retry'){
       if(selectedId===id&&data?.job?.id===id)selectJob(id,data.job);
@@ -2238,10 +2291,11 @@ async function operate(id,op){
       else toast('已重新开始');
     }
     await Promise.all([loadJobs(),op!=='delete'&&selectedId===id?loadJobDetail(id):null]);
-    if(op==='delete'&&jobsPage>1&&jobsTotal<=(jobsPage-1)*jobsPageSize){jobsPage--;loadJobs()}
+    if(!current())return;
     if(op==='delete')toast('任务已删除','success');
     if(op==='cancel')toast('已请求取消');
-  }catch(err){toast(err.message,'error')}
+  }catch(err){if(current())toast(err.message,'error')}
+  finally{personalJobMutations.delete(key)}
 }
 // 签名预览地址带 expires（Unix 秒）。
 function previewExpiry(url){
@@ -2333,7 +2387,19 @@ async function download(link){
     startNativeDownload(preview,link.dataset.name);
     return;
   }
-  try{const response=await fetch(link.href,{headers:{Authorization:`Bearer ${session.accessToken}`}});if(!response.ok)throw new Error('下载失败');const blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=link.dataset.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)}catch(err){toast(err.message,'error')}
+  const epoch=sessionEpoch,token=session?.accessToken;
+  if(!token){toast('登录已过期，请重新登录','error');return}
+  const current=()=>epoch===sessionEpoch&&!!session;
+  try{
+    const response=await fetch(link.href,{headers:{Authorization:`Bearer ${token}`}});
+    if(!current())return;
+    if(!response.ok)throw new Error('下载失败');
+    const blob=await response.blob();
+    if(!current())return;
+    const url=URL.createObjectURL(blob);
+    startNativeDownload(url,link.dataset.name);
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }catch(err){if(current())toast(err.message,'error')}
 }
 async function writeClipboardText(text){
   try{

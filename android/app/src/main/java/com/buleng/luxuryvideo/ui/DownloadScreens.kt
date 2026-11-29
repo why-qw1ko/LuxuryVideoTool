@@ -74,6 +74,7 @@ import java.time.format.DateTimeFormatter
 
 @Composable
 fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDismiss: () -> Unit, onConfirm: (Boolean, String) -> Unit) {
+    val retry = selection.retryId != null
     var wifiOnly by remember(selection) { mutableStateOf(false) }
     val suggestedName = remember(selection) { suggestedDownloadFileName(selection.name) }
     var fileName by rememberSaveable(selection) { mutableStateOf(suggestedName) }
@@ -81,7 +82,7 @@ fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDis
     AlertDialog(
         modifier = Modifier.arcoDialogMotion(),
         onDismissRequest = { if (!preparing) onDismiss() },
-        title = { Text(if (selection.archive) "下载 ZIP 压缩包" else "下载文件") },
+        title = { Text(if (retry) "重新下载文件" else if (selection.archive) "下载 ZIP 压缩包" else "下载文件") },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -93,6 +94,7 @@ fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDis
                 }
                 ArcoInput(fileName, { fileName = it }, "文件名", enabled = !preparing)
                 if (nameError != null) Text(nameError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (retry) Text("将重新下载一份文件，原有本地文件会保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (selection.archive) Text("ZIP 压缩包，包含任务中已保存的图片和动图。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("保存到 下载 / LuxuryCapture", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !preparing) { wifiOnly = !wifiOnly }.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -101,7 +103,7 @@ fun DownloadConfirmation(selection: DownloadSelection, preparing: Boolean, onDis
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(wifiOnly, fileName) }, enabled = !preparing && nameError == null) { Text(if (preparing) "正在准备…" else "下载") } },
+        confirmButton = { TextButton(onClick = { onConfirm(wifiOnly, fileName) }, enabled = !preparing && nameError == null) { Text(if (preparing) "正在准备…" else if (retry) "重新下载" else "下载") } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !preparing) { Text("取消") } },
     )
 }
@@ -203,11 +205,11 @@ fun DownloadsScreen(vm: CaptureViewModel) {
         AlertDialog(
             modifier = Modifier.arcoDialogMotion(),
             onDismissRequest = { if (!renaming) rename = null },
-            title = { Text("重命名文件") },
+            title = { Text("重命名本地文件") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     ArcoInput(fileName, { fileName = it; renameError = null }, "文件名", enabled = !renaming)
-                    Text(nameError ?: renameError ?: "修改本地文件名，请保留原扩展名。", style = MaterialTheme.typography.bodySmall,
+                    Text(nameError ?: renameError ?: "直接修改手机中此文件的名称，请保留原扩展名。", style = MaterialTheme.typography.bodySmall,
                         color = if (nameError != null || renameError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
@@ -219,7 +221,7 @@ fun DownloadsScreen(vm: CaptureViewModel) {
                         renaming = false
                         if (error == null) rename = null else renameError = error
                     }
-                }) { Text(if (renaming) "正在保存…" else "保存") }
+                }) { Text(if (renaming) "正在保存…" else "保存名称") }
             },
             dismissButton = { TextButton(enabled = !renaming, onClick = { rename = null }) { Text("取消") } },
         )
@@ -264,7 +266,7 @@ private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: ()
             }
             Text(details, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(item.statusLabel, modifier = Modifier.arcoPageMotion(item.status, direction = 0), style = MaterialTheme.typography.labelSmall, color = if (item.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(item.statusLabel, modifier = Modifier.arcoPageMotion(item.status, direction = 0), style = MaterialTheme.typography.labelSmall, color = if (item.failed || item.localReadError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (item.active && item.progress != null) Text("${(requireNotNull(item.progress) * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
             if (item.active) {
@@ -292,7 +294,7 @@ private fun DownloadRow(item: DeviceDownload, onPreview: () -> Unit, onRetry: ()
 
 private fun openDownload(context: Context, item: DeviceDownload, share: Boolean) {
     if (item.localUri.isBlank()) {
-        Toast.makeText(context, "文件已被移除", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, if (item.localReadError) "暂时无法读取本地文件，请刷新后重试。" else "文件已被移除", Toast.LENGTH_SHORT).show()
         return
     }
     val uri = Uri.parse(item.localUri)

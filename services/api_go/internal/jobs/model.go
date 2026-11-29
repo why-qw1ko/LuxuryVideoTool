@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	ownedfiles "github.com/why-qw1ko/LuxuryVideoTool/services/api_go/internal/files"
 	"github.com/why-qw1ko/LuxuryVideoTool/services/api_go/internal/resolver"
 )
 
@@ -17,6 +18,7 @@ var (
 	ErrNotCancellable = errors.New("job not cancellable")
 	ErrNotRetryable = errors.New("job not retryable")
 	ErrNotDeletable = errors.New("job not deletable")
+	ErrFileDeleteFailed = errors.New("job file deletion failed")
 	ErrInvalidOptions = errors.New("invalid job options")
 	ErrLeaseLost = errors.New("job lease lost")
 )
@@ -174,6 +176,7 @@ type Repository interface {
 	ListSummaries(ctx context.Context, input ListInput, withOwner bool) (JobSummaryPage, error)
 	Stats(ctx context.Context, now time.Time) (Stats, error)
 	Delete(ctx context.Context, userID, jobID string) error
+	DeleteWithFiles(ctx context.Context, userID, jobID string, removeFile func(ownedfiles.File) error) error
 	ClaimNext(ctx context.Context, owner string, now time.Time, lease time.Duration) (Job, error)
 	Heartbeat(ctx context.Context, jobID, owner string, now time.Time, lease time.Duration) error
 	SetResolved(ctx context.Context, jobID, owner string, work resolver.Work, at time.Time) error

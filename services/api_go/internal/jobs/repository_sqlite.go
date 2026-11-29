@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	ownedfiles "github.com/why-qw1ko/LuxuryVideoTool/services/api_go/internal/files"
 	"github.com/why-qw1ko/LuxuryVideoTool/services/api_go/internal/resolver"
 )
 
@@ -269,11 +270,64 @@ func (r *SQLiteRepository) ListSummaries(ctx context.Context, input ListInput, w
 }
 
 func (r *SQLiteRepository) Delete(ctx context.Context, userID, jobID string) error {
-	tx, err := r.db.BeginTx(ctx, nil)
+	return r.DeleteWithFiles(ctx, userID, jobID, nil)
+}
+
+// DeleteWithFiles keeps retries and worker claims outside file cleanup. The callback
+// must only remove files; database work would wait on the transaction's connection.
+func (r *SQLiteRepository) DeleteWithFiles(ctx context.Context, userID, jobID string, removeFile func(ownedfiles.File) error) error {
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// Once physical cleanup starts, a client disconnect must not roll back the
+	// database changes. Earlier queries still honor the request context.
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// Acquire SQLite's write lock before inspecting files or touching the disk.
+	result, err := tx.ExecContext(ctx, `UPDATE jobs SET status = status WHERE id = ? AND user_id = ? AND status IN ('completed','failed','cancelled')`, jobID, userID)
+	if err != nil {
+		return fmt.Errorf("lock job for deletion: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		var status string
+		err := tx.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return ErrNotDeletable
+	}
+	var owned []ownedfiles.File
+	if removeFile != nil {
+		rows, err := tx.QueryContext(ctx, `SELECT id, kind, relative_path FROM files WHERE job_id = ? AND user_id = ? AND deleted_at IS NULL ORDER BY created_at, id`, jobID, userID)
+		if err != nil {
+			return fmt.Errorf("list job files for deletion: %w", err)
+		}
+		for rows.Next() {
+			file := ownedfiles.File{UserID: userID, JobID: jobID}
+			if err := rows.Scan(&file.ID, &file.Kind, &file.RelativePath); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan job file for deletion: %w", err)
+			}
+			owned = append(owned, file)
+		}
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		if err := errors.Join(rowsErr, closeErr); err != nil {
+			return fmt.Errorf("read job files for deletion: %w", err)
+		}
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM job_steps WHERE job_id = ?`, jobID); err != nil {
 		return fmt.Errorf("delete job steps: %w", err)
 	}
@@ -283,12 +337,16 @@ func (r *SQLiteRepository) Delete(ctx context.Context, userID, jobID string) err
 	if _, err = tx.ExecContext(ctx, `DELETE FROM files WHERE job_id = ? AND user_id = ?`, jobID, userID); err != nil {
 		return fmt.Errorf("delete job files: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND user_id = ?`, jobID, userID)
-	if err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND user_id = ?`, jobID, userID); err != nil {
 		return fmt.Errorf("delete job: %w", err)
 	}
-	if err := changed(result); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
+	}
+	for _, file := range owned {
+		if err := removeFile(file); err != nil {
+			return fmt.Errorf("%w: %w", ErrFileDeleteFailed, err)
+		}
 	}
 	return tx.Commit()
 }

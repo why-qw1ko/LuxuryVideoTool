@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/why-qw1ko/LuxuryVideoTool/services/api_go/internal/auth"
+	ownedfiles "github.com/why-qw1ko/LuxuryVideoTool/services/api_go/internal/files"
 	"github.com/why-qw1ko/LuxuryVideoTool/services/api_go/internal/resolver"
 )
 
@@ -137,10 +138,10 @@ func (s *Service) ListSummaries(ctx context.Context, input ListInput, withOwner 
 }
 func (s *Service) Stats(ctx context.Context) (Stats, error) { return s.repo.Stats(ctx, s.now().UTC()) }
 func (s *Service) Delete(ctx context.Context, userID, jobID string) error {
-	job, err := s.repo.FindByID(ctx, userID, jobID)
-	if err != nil { return err }
-	if job.Status != "completed" && job.Status != "failed" && job.Status != "cancelled" { return ErrNotDeletable }
 	return s.repo.Delete(ctx, userID, jobID)
+}
+func (s *Service) DeleteWithFiles(ctx context.Context, userID, jobID string, removeFile func(ownedfiles.File) error) error {
+	return s.repo.DeleteWithFiles(ctx, userID, jobID, removeFile)
 }
 func (s *Service) Cancel(ctx context.Context, userID, jobID string) (Job, error) {
 	_, err := s.repo.Cancel(ctx, userID, jobID, s.now().UTC())

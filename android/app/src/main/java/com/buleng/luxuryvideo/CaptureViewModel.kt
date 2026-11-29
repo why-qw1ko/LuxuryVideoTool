@@ -93,6 +93,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     private var downloadPreparation: Job? = null
     private var downloadPoll: Job? = null
     private var downloadsRefresh: Job? = null
+    private var downloadListGeneration = 0L
     private var usageLoading = false
     private var sessionUserId: String? = null
     private var adminExtra: JSONObject? = null
@@ -412,14 +413,17 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             val result = guardedRequest("POST", "/api/v1/jobs", body, idempotencyKey = key)
             val job = CaptureJob.parse(requireNotNull(result.optJSONObject("job")))
             submissionIdentity.clear()
+            detailGeneration++
+            detailPoll?.cancel()
+            detailLoad?.cancel()
             mutableState.update {
                 it.copy(selectedJob = job, selectedJobAdmin = false, notice = if (result.optBoolean("reused")) "已找到可复用的任务" else "任务已创建")
             }
             observeJob(job)
+            startDetailPolling(job.id, false)
             listLoad?.cancel()
             loadJobs()
             loadUsage()
-            startDetailPolling(job.id, false)
         }
     }
 
@@ -455,6 +459,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     fun jobAction(jobId: String, action: String, admin: Boolean = false) {
         if (action !in setOf("cancel", "retry", "delete")) return
+        val generation = detailGeneration
         launchRequest {
             val base = if (admin) "/api/v1/admin/jobs" else "/api/v1/jobs"
             val path = "$base/${encode(jobId)}" + if (action == "delete") "" else "/$action"
@@ -466,9 +471,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 response.optJSONObject("job")?.let { raw ->
                     val job = CaptureJob.parse(raw)
-                    if (state.value.selectedJob?.id == jobId) mutableState.update { it.copy(selectedJob = job) }
                     observeJob(job)
-                    startDetailPolling(jobId, admin)
+                    if (generation == detailGeneration && state.value.selectedJob?.id == jobId && state.value.selectedJobAdmin == admin) {
+                        mutableState.update { it.copy(selectedJob = job) }
+                        startDetailPolling(jobId, admin)
+                    }
                 }
                 mutableState.update { it.copy(notice = if (action == "cancel") "任务已取消" else "已安排重试") }
             }
@@ -753,8 +760,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 if (currentEpoch != epoch) return@launch
                 systemDownloads.enqueue(url, headers, resolvedSelection, ownerId, server, wifiOnly)
                 if (currentEpoch != epoch) return@launch
+                invalidateDownloadList()
                 selection.retryId?.let { systemDownloads.removeRecord(it) }
                 if (currentEpoch != epoch) return@launch
+                if (selection.retryId != null) invalidateDownloadList()
                 mutableState.update { it.copy(pendingDownload = null, notice = "已加入下载") }
                 refreshDownloads()
             } catch (error: Exception) {
@@ -768,26 +777,37 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshDownloads() = loadDownloads(reportError = true)
 
+    private fun invalidateDownloadList() {
+        downloadListGeneration++
+        downloadsRefresh?.cancel()
+        downloadsRefresh = null
+    }
+
     private fun loadDownloads(reportError: Boolean = false) {
         val ownerId = state.value.session?.id ?: return
         if (downloadsRefresh?.isActive == true) return
         val currentEpoch = epoch
+        val generation = downloadListGeneration
         val server = state.value.preferences.serverUrl
         downloadsRefresh = viewModelScope.launch {
             try {
                 val items = systemDownloads.list(ownerId, server)
-                if (currentEpoch == epoch) mutableDownloads.value = items
+                if (currentEpoch == epoch && generation == downloadListGeneration) mutableDownloads.value = items
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (reportError) handleError(error, currentEpoch)
+                if (reportError && generation == downloadListGeneration) handleError(error, currentEpoch)
             }
         }
     }
 
     fun cancelDownload(id: Long) {
         if (mutableDownloads.value.none { it.id == id && it.active }) return
+        val currentEpoch = epoch
         launchRequest(markBusy = false) {
+            if (currentEpoch != epoch) return@launchRequest
             systemDownloads.cancel(id)
+            if (currentEpoch != epoch) return@launchRequest
+            invalidateDownloadList()
             refreshDownloads()
         }
     }
@@ -796,10 +816,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         if (mutableDownloads.value.none { it.id == id && !it.active }) return
         val currentEpoch = epoch
         launchRequest(markBusy = false) {
+            if (currentEpoch != epoch) return@launchRequest
             systemDownloads.removeRecord(id, deleteLocalFile)
             if (currentEpoch != epoch) return@launchRequest
+            invalidateDownloadList()
             nativeEvents.send(NativeEvent.Toast(if (deleteLocalFile) "下载记录及本地文件已删除" else "下载记录已移除", currentEpoch))
-            refreshDownloads()
+            if (currentEpoch == epoch) refreshDownloads()
         }
     }
 
@@ -819,19 +841,29 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             try {
                 systemDownloads.rename(id, name, ownerId, server)
-                if (currentEpoch != epoch) return@launch
-                val refreshed = systemDownloads.list(ownerId, server)
-                if (currentEpoch != epoch) return@launch
-                mutableDownloads.value = refreshed
-                nativeEvents.send(NativeEvent.Toast("文件已重命名", currentEpoch))
-                onResult(null)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (currentEpoch == epoch) {
+                    invalidateDownloadList()
                     refreshDownloads()
-                    onResult(if (error is SecurityException) "系统不允许修改此文件，请在文件管理器重命名。" else friendlyError(error))
+                    onResult(when (error) {
+                        is SecurityException -> "系统不允许修改此文件，请在文件管理器重命名。"
+                        is java.io.IOException -> "本地文件暂时无法修改，请刷新后重试。"
+                        else -> friendlyError(error)
+                    })
                 }
+                return@launch
             }
+            if (currentEpoch != epoch) return@launch
+            invalidateDownloadList()
+            mutableDownloads.value = mutableDownloads.value.map { item ->
+                if (item.id == id && item.ownerId == ownerId && item.serverUrl.trimEnd('/') == server) {
+                    item.copy(name = name, source = item.source.copy(name = name), localUri = "", localReadError = true)
+                } else item
+            }
+            refreshDownloads()
+            onResult(null)
+            nativeEvents.send(NativeEvent.Toast("文件已重命名", currentEpoch))
         }
     }
 
@@ -857,6 +889,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 val file = withContext(Dispatchers.IO) {
                     val record = systemDownloads.list(ownerId, server).find { it.id == id }
                         ?: error("下载记录已不存在，请刷新下载列表。")
+                    check(!record.localReadError) { "本地文件暂时无法读取，请刷新后重试。" }
                     check(record.completed && record.ownerId == ownerId && record.serverUrl.trimEnd('/') == server) {
                         "文件尚未下载完成或不属于当前账号。"
                     }
@@ -881,7 +914,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (currentEpoch == epoch && generation == detailGeneration && requestId == previewGeneration) {
-                    showError(if (error is java.io.IOException || error is SecurityException) "本地文件已被移除或无法读取，请重新下载。" else friendlyError(error))
+                    showError(if (error is java.io.IOException || error is SecurityException) "本地文件暂时无法读取，请刷新后重试。" else friendlyError(error))
                 }
             }
         }
@@ -1165,7 +1198,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         detailLoad?.cancel()
         downloadPreparation?.cancel()
         downloadPoll?.cancel()
-        downloadsRefresh?.cancel()
+        invalidateDownloadList()
         mutableDownloads.value = emptyList()
         mutableState.update { it.copy(pendingDownload = null, downloadPreparing = false) }
         listRequest = null

@@ -678,25 +678,21 @@ func newRouteMux(deps Dependencies) *http.ServeMux {
 			writeError(w, r, http.StatusConflict, "JOB_NOT_DELETABLE", "进行中的任务不能删除", false)
 			return
 		}
-		var owned []ownedfiles.File
-		if deps.Files != nil {
-			owned, _ = deps.Files.ListByJob(r.Context(), job.UserID, jobID)
-		}
+		var removeFile func(ownedfiles.File) error
 		if deps.Storage != nil {
-			for _, file := range owned {
-				if removeErr := deps.Storage.Remove(file); removeErr != nil {
-					writeError(w, r, http.StatusInternalServerError, "FILE_DELETE_FAILED", "删除任务文件失败", true)
-					return
-				}
-			}
+			removeFile = deps.Storage.Remove
 		}
-		err := deps.Jobs.Delete(r.Context(), job.UserID, jobID)
+		err := deps.Jobs.DeleteWithFiles(r.Context(), job.UserID, jobID, removeFile)
 		if errors.Is(err, jobs.ErrNotFound) {
 			writeError(w, r, http.StatusNotFound, "JOB_NOT_FOUND", "任务不存在", false)
 			return
 		}
 		if errors.Is(err, jobs.ErrNotDeletable) {
 			writeError(w, r, http.StatusConflict, "JOB_NOT_DELETABLE", "进行中的任务不能删除", false)
+			return
+		}
+		if errors.Is(err, jobs.ErrFileDeleteFailed) {
+			writeError(w, r, http.StatusInternalServerError, "FILE_DELETE_FAILED", "删除任务文件失败", true)
 			return
 		}
 		if err != nil {
@@ -927,25 +923,21 @@ func newRouteMux(deps Dependencies) *http.ServeMux {
 			writeError(w, r, http.StatusConflict, "JOB_NOT_DELETABLE", "进行中的任务不能删除", false)
 			return
 		}
-		var owned []ownedfiles.File
-		if deps.Files != nil {
-			owned, _ = deps.Files.ListByJob(r.Context(), principal.UserID, r.PathValue("id"))
-		}
+		var removeFile func(ownedfiles.File) error
 		if deps.Storage != nil {
-			for _, file := range owned {
-				if removeErr := deps.Storage.Remove(file); removeErr != nil {
-					writeError(w, r, http.StatusInternalServerError, "FILE_DELETE_FAILED", "删除任务文件失败", true)
-					return
-				}
-			}
+			removeFile = deps.Storage.Remove
 		}
-		err := deps.Jobs.Delete(r.Context(), principal.UserID, r.PathValue("id"))
+		err := deps.Jobs.DeleteWithFiles(r.Context(), principal.UserID, r.PathValue("id"), removeFile)
 		if errors.Is(err, jobs.ErrNotFound) {
 			writeError(w, r, http.StatusNotFound, "JOB_NOT_FOUND", "任务不存在", false)
 			return
 		}
 		if errors.Is(err, jobs.ErrNotDeletable) {
 			writeError(w, r, http.StatusConflict, "JOB_NOT_DELETABLE", "进行中的任务不能删除", false)
+			return
+		}
+		if errors.Is(err, jobs.ErrFileDeleteFailed) {
+			writeError(w, r, http.StatusInternalServerError, "FILE_DELETE_FAILED", "删除任务文件失败", true)
 			return
 		}
 		if err != nil {

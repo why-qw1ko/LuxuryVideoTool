@@ -368,7 +368,7 @@ test('后台批量操作跳过不适用任务，搜索刷新后仍显示部分�
 
 test('详情页重试尚未完成时，返回列表也不能对同一任务批量操作', async () => {
   const h = harness(adminListCode + adminJobActionsCode +
-    section('async function operate(id,op){', '// 签名预览地址带 expires'));
+    section('const personalJobMutations=', '// 签名预览地址带 expires'));
   h.context.adminOpen = true;
   h.context.adminCurrentView = 'jobs';
   h.context.session.user.role = 'admin';
@@ -675,7 +675,7 @@ test('后台执行的任务切换到失败时，详情只通知一次', async ()
 });
 
 test('手动重试后立即失败仍会显示失败原因', async () => {
-  const h = harness(selectionCode + listCode + section('async function operate(id,op)', '// 签名预览地址'));
+  const h = harness(selectionCode + listCode + section('const personalJobMutations=', '// 签名预览地址'));
   const failed = {...job('job-id'),status:'failed',error:{message:'作品不存在或不可访问'}};
   h.context.selectedId=failed.id;
   h.context.currentJob=failed;
@@ -820,7 +820,7 @@ test('离开后台详情后，尚未完成的刷新不会重新打开旧任务',
 test('后台详情取消或重试后，立即刷新详情而非只更新隐藏列表', async () => {
   for (const operation of ['cancel', 'retry']) {
     const h = harness(adminListCode + adminJobActionsCode +
-      section('async function operate(id,op){', '// 签名预览地址带 expires'));
+      section('const personalJobMutations=', '// 签名预览地址带 expires'));
     h.context.adminMode = true;
     h.context.adminOpen = true;
     h.context.adminCurrentView = 'detail';
@@ -1704,4 +1704,201 @@ test('媒体到期时画廊统一标已到期，清理后仍保留到期提示�
 
   const info = h.context.jobDetailHTML({...data, action: 'info', mediaExpiresAt: '', result: {files: []}});
   assert.doesNotMatch(info, /已到期|已保存 0/);
+});
+
+
+test('个人任务重复操作只发一次请求，旧账号的成功或失败不干扰新会话', async () => {
+  const code=section('const personalJobMutations=', '// 签名预览地址');
+  for(const fails of [false,true]){
+    const h=harness(code);
+    h.context.loadJobs=async()=>{};
+    const first=h.context.operate('old-job','cancel');
+    await h.context.operate('old-job','cancel');
+    assert.equal(h.requests.length,1);
+    h.context.enter({user:{id:'next-user'}});
+    if(fails)h.requests[0].reject(new Error('原账号操作失败'));
+    else h.requests[0].resolve({});
+    await first;
+    assert.equal(h.notices.length,0);
+  }
+});
+
+test('个人任务确认和刷新期间切换账号均不会继续旧操作', async () => {
+  const code=section('const personalJobMutations=', '// 签名预览地址');
+  const confirmation=harness(code);
+  let confirm;
+  confirmation.context.confirmDialog=()=>new Promise(resolve=>{confirm=resolve;});
+  const deleting=confirmation.context.operate('old-job','delete');
+  confirmation.context.enter({user:{id:'next-user'}});
+  confirm(true);
+  await deleting;
+  assert.equal(confirmation.requests.length,0);
+
+  const refresh=harness(code);
+  let finishRefresh;
+  refresh.context.loadJobs=()=>new Promise(resolve=>{finishRefresh=resolve;});
+  const cancelling=refresh.context.operate('old-job','cancel');
+  refresh.requests[0].resolve({});
+  await tick();
+  refresh.context.enter({user:{id:'next-user'}});
+  finishRefresh();
+  await cancelling;
+  assert.equal(refresh.notices.length,0);
+});
+
+test('用户启用禁用与重置密码阻止重复请求并隔离迟到结果', async () => {
+  const code=section('const pendingUserAccountActions=', 'const pendingUserTaskLimits=');
+  for(const operation of ['active','password']){
+    for(const fails of [false,true]){
+      const h=harness(code);
+      h.context.adminOpen=true;h.context.adminCurrentView='users';
+      h.context.session={user:{id:'admin',role:'admin'}};
+      h.context.promptDialog=async()=> 'abc123';
+      h.context.validNewPassword=()=>true;
+      h.context.loadAdminUsers=async()=>{throw new Error('旧请求不应刷新新账号');};
+      const run=()=>operation==='active'?h.context.setUserActive('target',true):h.context.resetUserPassword('target');
+      const first=run();
+      await tick();
+      await run();
+      assert.equal(h.requests.length,1);
+      h.context.enter({user:{id:'next-admin',role:'admin'}});
+      if(fails)h.requests[0].reject(new Error('旧操作失败'));
+      else h.requests[0].resolve({});
+      await first;
+      assert.equal(h.notices.length,0);
+    }
+  }
+});
+
+test('用户操作确认期间切换账号不发送旧账号请求', async () => {
+  const h=harness(section('const pendingUserAccountActions=', 'const pendingUserTaskLimits='));
+  h.context.adminOpen=true;h.context.adminCurrentView='users';
+  h.context.session={user:{id:'admin',role:'admin'}};
+  let confirm;
+  h.context.confirmDialog=()=>new Promise(resolve=>{confirm=resolve;});
+  const disabling=h.context.setUserActive('target',false);
+  h.context.enter({user:{id:'next-admin',role:'admin'}});
+  confirm(true);
+  await disabling;
+  assert.equal(h.requests.length,0);
+});
+
+test('非签名文件下载在读取响应或文件内容期间切换账号均不再触发下载', async () => {
+  const code=section('async function download(link){', 'async function writeClipboardText(');
+  for(const stage of ['response','blob']){
+    const h=harness(code),downloads=[];
+    h.context.session.accessToken='old-token';
+    h.context.previewUsable=()=>false;
+    h.context.startNativeDownload=(url,name)=>downloads.push({url,name});
+    h.context.URL={createObjectURL:()=>{throw new Error('不应为旧会话生成下载URL');}};
+    let resolveResponse,resolveBlob;
+    h.context.fetch=(_,options)=>{
+      assert.equal(options.headers.Authorization,'Bearer old-token');
+      return new Promise(resolve=>{resolveResponse=resolve;});
+    };
+    const downloading=h.context.download({href:'/api/v1/files/file',dataset:{name:'file.txt'}});
+    const response={ok:true,blob:()=>new Promise(resolve=>{resolveBlob=resolve;})};
+    if(stage==='blob'){
+      resolveResponse(response);
+      await tick();
+    }
+    h.context.enter({user:{id:'next-user'},accessToken:'new-token'});
+    if(stage==='response')resolveResponse(response);
+    else resolveBlob({});
+    await downloading;
+    assert.equal(downloads.length,0);
+    assert.equal(h.notices.length,0);
+  }
+});
+
+
+test('通用请求在网络或响应体无结果时按总时限结束，并释放计时器', async () => {
+  for(const stage of ['network','body']){
+    const h=harness(section('let refreshing=null;', '/* ---------- Toast'));
+    let expire,networkOptions,cleared=false;
+    h.context.setTimeout=(callback,ms)=>{assert.equal(ms,60000);expire=callback;return 7;};
+    h.context.clearTimeout=id=>{assert.equal(id,7);cleared=true;};
+    h.context.fetch=async(_,options)=>{
+      networkOptions=options;
+      if(stage==='network')return new Promise(()=>{});
+      return {ok:true,json:()=>new Promise(()=>{})};
+    };
+    const pending=h.context.api('/api/v1/jobs');
+    await tick();
+    expire();
+    await assert.rejects(pending,/请求超时/);
+    assert.equal(networkOptions.signal.aborted,true);
+    assert.equal(cleared,true);
+  }
+});
+
+test('共享续期期间取消原请求立即结束，续期完成后不重试被取消的操作', async () => {
+  const h=harness(section('let refreshing=null;', '/* ---------- Toast'));
+  const calls=[];
+  let finishRefresh;
+  h.context.save=value=>{h.context.session=value;};
+  h.context.fetch=async(url,options)=>{
+    calls.push({url,options});
+    if(url==='/api/v1/auth/refresh')return new Promise(resolve=>{finishRefresh=resolve;});
+    return {status:401,json:async()=>({error:{code:'AUTH_TOKEN_EXPIRED'}})};
+  };
+  const caller=new AbortController();
+  const mutation=h.context.api('/api/v1/admin/jobs/old',{method:'DELETE',signal:caller.signal});
+  await new Promise(setImmediate);
+  caller.abort();
+  await assert.rejects(mutation,error=>error.name==='AbortError');
+  finishRefresh({ok:true,json:async()=>({user:{id:'owner'},accessToken:'refreshed'})});
+  await tick();
+  assert.deepEqual(calls.map(call=>call.url),['/api/v1/admin/jobs/old','/api/v1/auth/refresh']);
+});
+
+test('已取消请求不会发送网络请求，正常完成会清理超时且续期最多重试一次', async () => {
+  const h=harness(section('let refreshing=null;', '/* ---------- Toast'));
+  const calls=[],timers=new Set();
+  h.context.setTimeout=callback=>{timers.add(callback);return callback;};
+  h.context.clearTimeout=id=>timers.delete(id);
+  h.context.save=value=>{h.context.session=value;};
+  h.context.fetch=async url=>{
+    calls.push(url);
+    if(url==='/api/v1/auth/refresh')return {ok:true,json:async()=>({user:{id:'owner'},accessToken:'refreshed'})};
+    return calls.filter(call=>call==='/api/v1/jobs').length===1
+      ?{status:401,json:async()=>({error:{code:'AUTH_TOKEN_EXPIRED'}})}
+      :{ok:true,json:async()=>({jobs:[]})};
+  };
+  const caller=new AbortController();caller.abort();
+  await assert.rejects(h.context.api('/cancelled',{signal:caller.signal}),error=>error.name==='AbortError');
+  assert.equal(calls.length,0);
+  assert.equal(timers.size,0);
+  await h.context.api('/api/v1/jobs');
+  assert.deepEqual(calls,['/api/v1/jobs','/api/v1/auth/refresh','/api/v1/jobs']);
+  assert.equal(timers.size,0);
+});
+
+
+test('浏览器拒绝本地存储时仍可切换主题并使用稳定设备编号登录', () => {
+  const code=section("const THEMES=['light','dark'];", 'const actionLabels=')+
+    section('let webDeviceId=null;', 'function bindPasswordToggle(');
+  const h=harness(code);
+  let generated=0;
+  h.context.uuidv4=()=>`device-${++generated}`;
+  h.context.navigator={platform:'Browser'};
+  assert.equal(vm.runInContext('theme',h.context),'light');
+  assert.doesNotThrow(()=>h.context.writeLocalSetting('dc_theme','dark'));
+  assert.equal(h.context.loginDevice().id,'device-1');
+  assert.equal(h.context.loginDevice().id,'device-1');
+  assert.equal(generated,1);
+});
+
+test('本地存储可用时沿用已保存的主题与设备编号', () => {
+  const values=new Map([['dc_theme','dark'],['dc_device','existing-device']]);
+  const code=section("const THEMES=['light','dark'];", 'const actionLabels=')+
+    section('let webDeviceId=null;', 'function bindPasswordToggle(');
+  const h=harness();
+  h.context.localStorage={getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)};
+  h.context.navigator={platform:'Browser'};
+  vm.runInContext(code,h.context);
+  assert.equal(vm.runInContext('theme',h.context),'dark');
+  assert.equal(h.context.loginDevice().id,'existing-device');
+  h.context.writeLocalSetting('dc_theme','light');
+  assert.equal(values.get('dc_theme'),'light');
 });

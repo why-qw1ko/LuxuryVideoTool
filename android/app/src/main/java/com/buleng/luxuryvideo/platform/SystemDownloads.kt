@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import java.io.File
 import java.net.URI
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,6 +68,7 @@ data class DeviceDownload(
     val ownerId: String,
     val localUri: String = "",
     val bytesPerSecond: Long = 0,
+    val localReadError: Boolean = false,
 ) {
     val active: Boolean get() = status == DownloadManager.STATUS_PENDING ||
         status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PAUSED
@@ -76,7 +78,7 @@ data class DeviceDownload(
     val progress: Float? get() = if (totalBytes > 0) {
         (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
     } else if (completed) 1f else null
-    val statusLabel: String get() = when (status) {
+    val statusLabel: String get() = if (localReadError) "本地文件暂不可读" else when (status) {
         DownloadManager.STATUS_RUNNING -> "下载中"
         DownloadManager.STATUS_PENDING -> "等待下载"
         DownloadManager.STATUS_PAUSED -> when (reason) {
@@ -191,7 +193,14 @@ class SystemDownloads(context: Context) {
             val now = SystemClock.elapsedRealtime()
             selected.sortedByDescending { it.createdAt }.map { item ->
                 val row = results[item.id]
-                val media = if (item.mediaUri.isBlank()) null else runCatching { readOwnedMedia(Uri.parse(item.mediaUri)) }.getOrNull()
+                var localReadError = false
+                val media = if (item.mediaUri.isBlank()) null else try {
+                    readOwnedMedia(Uri.parse(item.mediaUri))
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    localReadError = true
+                    null
+                }
                 val bytes = media?.size ?: row?.bytes ?: 0L
                 val previous = samples.put(item.id, bytes to now)
                 val speed = if (row?.status == DownloadManager.STATUS_RUNNING && previous != null && now > previous.second) {
@@ -203,7 +212,7 @@ class SystemDownloads(context: Context) {
                     downloadedBytes = bytes,
                     status = when {
                         item.cancelled -> DeviceDownload.STATUS_CANCELLED
-                        item.mediaUri.isNotBlank() -> if (media != null) DownloadManager.STATUS_SUCCESSFUL else DownloadManager.STATUS_FAILED
+                        item.mediaUri.isNotBlank() -> if (media != null || localReadError) DownloadManager.STATUS_SUCCESSFUL else DownloadManager.STATUS_FAILED
                         else -> row?.status ?: DownloadManager.STATUS_FAILED
                     },
                     reason = if (item.mediaUri.isNotBlank() && media == null) DownloadManager.ERROR_FILE_ERROR else row?.reason ?: DownloadManager.ERROR_FILE_ERROR,
@@ -214,7 +223,7 @@ class SystemDownloads(context: Context) {
                         item.mediaUri.isNotBlank() -> ""
                         row?.status == DownloadManager.STATUS_SUCCESSFUL -> row.uri
                         else -> ""
-                    }, bytesPerSecond = speed,
+                    }, bytesPerSecond = speed, localReadError = localReadError,
                 )
             }
         }
