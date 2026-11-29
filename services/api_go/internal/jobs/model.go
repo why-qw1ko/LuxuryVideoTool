@@ -15,6 +15,7 @@ var (
 	ErrDailyTaskLimit = errors.New("daily task limit reached")
 	ErrTaskActionDisabled = errors.New("task action disabled")
 	ErrASRProviderUnavailable = errors.New("ASR provider unavailable")
+	ErrBackgroundAudioUnavailable = errors.New("background audio unavailable")
 	ErrNotCancellable = errors.New("job not cancellable")
 	ErrNotRetryable = errors.New("job not retryable")
 	ErrNotDeletable = errors.New("job not deletable")
@@ -30,7 +31,7 @@ type Job struct {
 	OwnerDisplayName string       `json:"ownerDisplayName,omitempty"`
 	Work           *resolver.Work `json:"work,omitempty"`
 	InputText      string         `json:"-"`
-	InputURL       string         `json:"-"`
+	InputURL       string         `json:"inputUrl,omitempty"`
 	Action         string         `json:"action"`
 	ASRProvider    string         `json:"asrProvider,omitempty"`
 	Status         string         `json:"status"`

@@ -15,6 +15,10 @@ func TestExtractInput(t *testing.T) {
 		{"https://www.iesdouyin.com/share/video/2222222222222222222/", "2222222222222222222", "video"},
 		{"https://www.iesdouyin.com/share/note/3333333333333333333/?region=CN", "3333333333333333333", "note"},
 		{"https://www.iesdouyin.com/share/slides/4444444444444444444/?is_slides=1", "4444444444444444444", "note"},
+		{"https://www.douyin.com/video/5555555555555555555", "5555555555555555555", "video"},
+		{"https://www.douyin.com/?modal_id=6666666666666666666", "6666666666666666666", "video"},
+		{"https://www.douyin.com/user/example?from_tab_name=main&modal_id=7777777777777777777", "7777777777777777777", "video"},
+		{"https://www.douyin.com/note/8888888888888888888?modal_id=9999999999999999999", "8888888888888888888", "note"},
 	}
 	for _, c := range cases {
 		input, err := ExtractInput(c.text)
@@ -33,6 +37,8 @@ func TestExtractInputSkipsMalformedWorkLinks(t *testing.T) {
 	for _, value := range []string{
 		"https://www.douyin.com/", "https://v.douyin.com/", "https://www.douyin.com/video/abc",
 		"https://www.douyin.com/note", "https://www.iesdouyin.com/share/slides/abc",
+		"https://www.douyin.com/?modal_id=invalid", "https://www.douyin.com/?modal_id=-123",
+		"https://www.douyin.com/?modal_id=123%2F456",
 	} {
 		if _, err := ExtractInput(value); err != ErrInvalidShareLink {
 			t.Errorf("ExtractInput(%q) error = %v", value, err)

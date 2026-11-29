@@ -92,6 +92,9 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
         }
     }
     val admin = state.selectedJobAdmin
+    val transcriptionRequested = job.action == "transcribe" || job.action == "full"
+    val legacyNoteTranscript = job.workType == "note" && transcriptionRequested && job.status == "completed" &&
+        job.raw.optJSONObject("result")?.text("asrProvider").isNullOrBlank()
     val mediaExpiresAt = job.mediaRetentionExpiresAt
     var mediaExpired by remember(job.id, mediaExpiresAt) { mutableStateOf(job.mediaRetentionExpired) }
     LaunchedEffect(job.id, mediaExpiresAt) {
@@ -134,9 +137,9 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
                         if (job.authorName.isNotBlank()) Text("@${job.authorName}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(formatTime(job.createdAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (job.canonicalUrl.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (job.sourceUrl.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                         ArcoIconButton("share", "分享作品") {
-                            shareText(context, listOf(job.title, job.canonicalUrl).filter { it.isNotBlank() }.joinToString("\n"))
+                            shareText(context, listOf(job.title, job.sourceUrl).filter { it.isNotBlank() }.joinToString("\n"))
                         }
                         ArcoIconButton("external", "跳转原作品") { confirmation = "external" }
                     }
@@ -270,7 +273,12 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
             }
         }
         if (job.description.isNotBlank()) EnterContent(3) { ResultTextCard("发布文案", job.description) }
-        if (job.transcript.isNotBlank() && job.transcript != job.description) EnterContent(4) { ResultTextCard(if (job.workType == "note") "图文配文" else "转写文案", job.transcript) }
+        if (legacyNoteTranscript) EnterContent(4) {
+            InfoBanner("此历史任务仅保存了发布文案，未识别背景音；请重新提取。")
+        }
+        if (job.transcript.isNotBlank() && !legacyNoteTranscript && (transcriptionRequested || job.transcript != job.description)) EnterContent(4) {
+            ResultTextCard(if (transcriptionRequested) "背景音文案" else if (job.workType == "note") "图文配文" else "转写文案", job.transcript)
+        }
         if (job.rawText.isNotBlank() && job.rawText != job.transcript) EnterContent(5) { ResultTextCard("原始识别结果", job.rawText, collapsed = true) }
         val tags = work?.optJSONArray("hashtags")
         if (tags != null && tags.length() > 0) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -308,7 +316,8 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
             ArcoCard(padding = 16.dp) {
                 SectionHeading("任务信息")
                 MetaLine("任务编号", job.id, copyable = true)
-                if (job.asrProvider.isNotBlank()) MetaLine("转写服务", providerName(job.asrProvider))
+                if (job.sourceUrl.isNotBlank()) MetaLine("原作品链接", job.sourceUrl, copyable = true)
+                if (job.asrProvider.isNotBlank() && !legacyNoteTranscript) MetaLine("转写服务", providerName(job.asrProvider))
                 if (work != null) {
                     val width = work.optInt("width")
                     val height = work.optInt("height")
@@ -335,13 +344,13 @@ fun JobDetailScreen(job: CaptureJob, state: CaptureUiState, vm: CaptureViewModel
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("将通过浏览器或其他应用打开原作品链接。")
-                    Text(job.canonicalUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    Text(job.sourceUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 }
             },
             confirmButton = { TextButton(onClick = {
                 confirmation = null
                 runCatching {
-                    val uri = Uri.parse(job.canonicalUrl)
+                    val uri = Uri.parse(job.sourceUrl)
                     require(uri.scheme.equals("https", true) || uri.scheme.equals("http", true))
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri))
                 }

@@ -16,7 +16,7 @@ function harness() {
   let clock = 100000;
   let nextTimer = 0;
   let request = async () => ({downloadUrl: '/api/v1/archive-download/job-1?expires=999999&signature=test'});
-  const timers = new Map(), calls = [], downloads = [], toasts = [], entered = [];
+  const timers = new Map(), calls = [], downloads = [], toasts = [], entered = [], confirmations = [];
   const button = {disabled: false, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }};
   const status = {textContent: ''};
   const section = {
@@ -24,13 +24,16 @@ function harness() {
     querySelector(selector) { return selector === '[data-op="archive"]' ? button : status; },
   };
   const context = vm.createContext({
-    session: {user: {id: 'owner'}},
+    session: {user: {id: 'owner', role: 'admin'}}, sessionEpoch: 1,
+    confirmDialog: options => { confirmations.push(options); return true; },
     location: {origin: 'http://localhost:7788'}, URL, AbortController,
     Date: class extends Date { static now() { return clock; } },
     icon: () => '<svg></svg>',
     toast: (message, type) => toasts.push({message, type}),
     enter(value) {
       vm.runInContext('archiveDownloads.clear()', context);
+      vm.runInContext('archiveConfirmations.clear()', context);
+      context.sessionEpoch++;
       context.session = value;
       entered.push(value);
     },
@@ -55,7 +58,7 @@ function harness() {
   });
   vm.runInContext(escapeCode + '\n' + archiveCode, context);
   return {
-    context, button, status, calls, downloads, toasts, entered,
+    context, button, status, calls, downloads, toasts, entered, confirmations,
     setRequest(value) { request = value; },
     advance(ms) {
       clock += ms;
@@ -65,6 +68,8 @@ function harness() {
     },
     resetSession(value = null) {
       vm.runInContext('archiveDownloads.clear()', context);
+      vm.runInContext('archiveConfirmations.clear()', context);
+      context.sessionEpoch++;
       context.session = value;
     },
   };
@@ -200,6 +205,54 @@ test('任务编号、文件名和错误消息正确转义', async () => {
   h.setRequest(async () => { throw new Error('<img src=x onerror=alert(1)>'); });
   await h.context.downloadArchive('job-1');
   assert.doesNotMatch(h.context.archiveDownloadHTML('job-1'), /<img/);
+});
+
+test('打包下载先确认，等待期间不计请求超时且不能重复提交', async () => {
+  const h = harness();
+  let confirm;
+  h.context.confirmDialog = options => {
+    h.confirmations.push(options);
+    return new Promise(resolve => { confirm = resolve; });
+  };
+  const pending = h.context.requestArchiveDownload('job-1', 'work_images.zip');
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.button.disabled, true);
+  assert.match(h.status.textContent, /确认后/);
+  assert.match(h.confirmations[0].message, /work_images.zip.*未保存或已过期/);
+  await h.context.requestArchiveDownload('job-1');
+  assert.equal(h.confirmations.length, 1);
+  h.advance(60000);
+  assert.equal(h.toasts.length, 0);
+  confirm(true);
+  await pending;
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.downloads.length, 1);
+});
+
+test('拒绝打包下载后不发请求，按钮恢复且再次点击仍需确认', async () => {
+  const h = harness();
+  h.context.confirmDialog = () => false;
+  await h.context.requestArchiveDownload('job-1');
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.downloads.length, 0);
+  assert.equal(h.button.disabled, false);
+  h.context.confirmDialog = () => true;
+  await h.context.requestArchiveDownload('job-1', 'images.zip', true);
+  assert.equal(h.calls[0].url, '/api/v1/admin/jobs/job-1/images/archive-download');
+});
+
+test('打包确认期间退出、换号或同账号重新登录均不继续旧下载', async () => {
+  for (const replacement of [null, {user: {id: 'next'}}, {user: {id: 'owner', role: 'admin'}}]) {
+    const h = harness();
+    let confirm;
+    h.context.confirmDialog = () => new Promise(resolve => { confirm = resolve; });
+    const pending = h.context.requestArchiveDownload('job-1');
+    h.resetSession(replacement);
+    confirm(true);
+    await pending;
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.downloads.length, 0);
+  }
 });
 
 test('图集按类型与序号核对保存数量，缺失动图不会被历史静图冒充', () => {

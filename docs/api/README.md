@@ -76,7 +76,8 @@ M1 提供健康检查与认证 API。所有 JSON 响应使用 UTF-8，错误遵�
 
 - `POST /api/v1/jobs`：Bearer 鉴权，必须携带 `Idempotency-Key`；当前接受 `info`、`download`、`transcribe` 与 `full`。
 - `GET /api/v1/jobs/{id}`：只返回当前用户拥有的任务及结构化作品信息。
-- `GET /api/v1/jobs`：当前用户的历史任务，支持 `q/status/action/limit/offset` 搜索、筛选与分页。
+- `GET /api/v1/jobs`：当前用户的历史任务，支持 `q/status/action/limit/offset` 搜索、筛选与分页；`q` 可搜索完整或部分任务编号、标题、作者和提交内容，仅匹配本人任务。
+- 完整任务响应包含 `inputUrl`（提交内容中校验通过的链接），解析成功后 `work.canonicalUrl` 提供原作品链接。支持分享短链、`/video/{id}`、`/note/{id}`、`/share/video|note|slides/{id}` 和带数字 `modal_id` 的抖音网页链接。
 - 两个任务列表接口均支持 `view=summary`。摘要只包含列表展示字段、作品类型和封面预览签名，完整文案、文件和音乐通过任务详情接口读取。现有客户端省略 `view` 时继续获取完整列表。
 - `GET /api/v1/jobs/usage` 返回当前账号的每日用量 `usage.{used, limit, resetAt}` 和新建权限 `usage.{allowInfo, allowDownload, allowTranscribe}`。`limit` 为 `0` 时代表不限。每账号在北京时间零点重置，每个新建任务计 1 次，重试、幂等重放和删除均不会增加或退回次数。
 - `usage.asr` 包含生效的 `defaultProvider`、`allowUserSelection` 和已启用且已配置的服务 `providers`（每项含 `id`）。创建 `transcribe/full` 任务时可通过 `options.asrProvider` 明确选择供应商。省略时使用默认服务。所选服务不可用或管理员关闭自主选择时返回 `403 ASR_PROVIDER_UNAVAILABLE`。
@@ -116,7 +117,7 @@ M1 提供健康检查与认证 API。所有 JSON 响应使用 UTF-8，错误遵�
 
 `transcribe/full` 依次执行解析、下载、音频提取、分段、ASR 与结果生成。硅基流动和阿里云使用 MP3。DeepSeek 使用单声道 PCM WAV，分段适配 120 秒和 8 MiB 上限。管理员可在网页选择默认服务。自动选择模式下，优先使用硅基流动，阿里云已启用且可用时，硅基流动出现可重试服务错误、超时或限流可切换至阿里云。明确指定服务商的任务使用对应服务。
 
-**图文/动图（note）作品**：无需 ASR。`download`、`transcribe` 和 `full` 会下载配图（动图下载动态版 MP4），并以作品配文（desc）作为文案生成结果；网页端提供逐图下载与打包 ZIP。纯解析（`info`）首次请求同步返回任务结果，手动重试进入队列，全程只读取作品信息。
+**图文/动图（note）作品**：`download` 下载配图（动图下载动态版 MP4）并以作品配文生成结果，不调用 ASR。`transcribe/full` 下载配图与背景音乐，并识别背景音中的语音，结果包含真实 `rawText/normalizedText` 及 `asrProvider`，保留发布文案于 `work.description`；无背景音返回 `BACKGROUND_AUDIO_UNAVAILABLE`，识别不到语音返回 `ASR_NO_SPEECH`，背景音下载失败沿用媒体下载错误与重试，不会用配文替代识别结果。旧图文转写任务缺少 `asrProvider`，仅含原发布文案，需要新建任务重新识别。网页端提供逐图下载与打包 ZIP。纯解析（`info`）首次请求同步返回任务结果，手动重试进入队列，全程只读取作品信息。
 
 Access Token 默认 15 分钟有效；Refresh Token 默认 30 天有效且数据库只保存 SHA-256 哈希。登录按“来源 IP + 规范化用户名”限制为默认每分钟 5 次。
 

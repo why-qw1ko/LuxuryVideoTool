@@ -356,15 +356,22 @@ func TestAdminJobIDSearchPreservesFiltersAndLiteralQuery(t *testing.T) {
 	}
 }
 
-func TestAdminJobIDSearchPreservesPersonalListScope(t *testing.T) {
+func TestPersonalJobIDSearchPreservesScopeAndLiteralQuery(t *testing.T) {
 	repo := newJobIDSearchRepository(t)
 	ctx := context.Background()
-	for _, query := range []string{"01JADMIN-ALPHA-0001", "01JADMIN-ALPHA-0002", "%", "' OR 1=1 --", "example.invalid"} {
+	for _, query := range []string{"01JADMIN-ALPHA-0001", "01JADMIN-ALPHA-0002", "admin-alpha", "ADMIN", "%", "_", "\\", "' OR 1=1 --", "example.invalid"} {
 		t.Run(query, func(t *testing.T) {
 			input := ListInput{UserID: "owner", Query: query, Limit: 20}
 			var want []string
-			if query == "example.invalid" {
+			switch query {
+			case "example.invalid":
 				want = []string{"01JADMIN-ALPHA-0001", "01JADMIN-BETA-0003", "literal_%\\value", "literal-AXvalue"}
+			case "01JADMIN-ALPHA-0001", "admin-alpha":
+				want = []string{"01JADMIN-ALPHA-0001"}
+			case "ADMIN":
+				want = []string{"01JADMIN-ALPHA-0001", "01JADMIN-BETA-0003"}
+			case "%", "_", "\\":
+				want = []string{"literal_%\\value"}
 			}
 			page, err := repo.List(ctx, input)
 			if err != nil {

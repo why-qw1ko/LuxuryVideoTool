@@ -301,3 +301,48 @@ func TestJobSummaryCoverUsesOwnedUnexpiredMedia(t *testing.T) {
 		t.Fatalf("unfinished task must not expose stale cover file: page=%+v err=%v", queued, err)
 	}
 }
+
+func TestPersonalJobIDSearchAndSourceLinkRemainOwned(t *testing.T) {
+	fixture := newArchiveDownloadFixture(t)
+	for _, test := range []struct {
+		path, token  string
+		wantIDs      []string
+		wantInputURL bool
+	}{
+		{path: "/api/v1/jobs?q=job-1", token: fixture.ownerToken, wantIDs: []string{"job-1"}, wantInputURL: true},
+		{path: "/api/v1/jobs?q=other-job", token: fixture.ownerToken},
+		{path: "/api/v1/jobs?q=job&userId=" + fixture.otherID, token: fixture.ownerToken, wantIDs: []string{"job-1"}, wantInputURL: true},
+		{path: "/api/v1/jobs?view=summary&q=job-1", token: fixture.ownerToken, wantIDs: []string{"job-1"}},
+		{path: "/api/v1/jobs?view=summary&q=job-1", token: fixture.otherToken},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			response := performJSON(fixture.handler, http.MethodGet, test.path, nil, test.token)
+			var payload struct {
+				Jobs  []jobs.Job `json:"jobs"`
+				Total int        `json:"total"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || response.Code != http.StatusOK {
+				t.Fatalf("response status=%d err=%v body=%s", response.Code, err, response.Body.String())
+			}
+			var ids []string
+			for _, job := range payload.Jobs {
+				ids = append(ids, job.ID)
+			}
+			if !slices.Equal(ids, test.wantIDs) || payload.Total != len(test.wantIDs) {
+				t.Fatalf("IDs=%v total=%d; want %v", ids, payload.Total, test.wantIDs)
+			}
+			if strings.Contains(response.Body.String(), `"inputUrl"`) != test.wantInputURL {
+				t.Fatalf("source URL presence mismatch: %s", response.Body.String())
+			}
+		})
+	}
+	fixture.addJob(t, "failed-job", fixture.ownerID, "failed")
+	response := performJSON(fixture.handler, http.MethodGet, "/api/v1/jobs/failed-job", nil, fixture.ownerToken)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"inputUrl":"https://www.douyin.com/note/123"`) {
+		t.Fatalf("failed task lost source URL: status=%d body=%s", response.Code, response.Body.String())
+	}
+	response = performJSON(fixture.handler, http.MethodGet, "/api/v1/jobs/failed-job", nil, fixture.otherToken)
+	if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), `"inputUrl"`) {
+		t.Fatalf("another user can read source URL: status=%d body=%s", response.Code, response.Body.String())
+	}
+}

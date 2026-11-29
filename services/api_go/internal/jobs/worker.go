@@ -227,8 +227,7 @@ func (w *Worker) process(ctx context.Context, owner string, job Job) (resultErr 
 	return nil
 }
 
-// processNote 处理图文/动图作品。统一行为：凡是进入 worker 的操作（download/transcribe/full）
-// 都下载配图（动图下载动态版 MP4）并以配文（desc）生成结果，无需 ASR；
+// processNote 下载图文/动图媒体；download 生成发布文案，transcribe/full 识别背景音。
 // 纯解析（info）走同步路径，不经过这里。
 func (w *Worker) processNote(ctx context.Context, owner string, job Job, work resolver.Work) error {
 	job.Work = &work
@@ -254,6 +253,8 @@ func (w *Worker) processNote(ctx context.Context, owner string, job Job, work re
 	}
 	completionMessage := "配图下载与文案生成完成"
 	var mediaStats map[string]any
+	var musicFile ownedfiles.File
+	var musicErr error
 	if len(work.Images) > 0 {
 		stepID, err := auth.NewID(now)
 		if err != nil {
@@ -330,15 +331,16 @@ func (w *Worker) processNote(ctx context.Context, owner string, job Job, work re
 			return w.finishFailed(job, owner, stepID, media.ErrDownload)
 		}
 		musicFiles := 0
-		if work.MusicURL != "" {
-			if file, err := w.downloadNoteMusic(ctx, job, work, expires, now.Add(time.Duration(len(work.Images))*time.Millisecond)); err == nil {
+		if work.MusicURL != "" || len(work.MusicURLCandidates) > 0 {
+			musicFile, musicErr = w.downloadNoteMusic(ctx, job, work, expires, now.Add(time.Duration(len(work.Images))*time.Millisecond))
+			if musicErr == nil {
 				musicFiles++
-				slog.InfoContext(ctx, "note music downloaded", "job_id", job.ID, "file_id", file.ID)
+				slog.InfoContext(ctx, "note music downloaded", "job_id", job.ID, "file_id", musicFile.ID)
 			} else if ctx.Err() != nil {
 				_ = w.repo.FinishStep(context.Background(), stepID, "cancelled", "", "任务已取消", map[string]any{}, now)
 				return ctx.Err()
 			} else {
-				slog.WarnContext(ctx, "note music download failed, using source url fallback", "job_id", job.ID, "error", err)
+				slog.WarnContext(ctx, "note music download failed, using source url fallback", "job_id", job.ID, "error", musicErr)
 			}
 		}
 		var skippedIndices []int
@@ -357,7 +359,34 @@ func (w *Worker) processNote(ctx context.Context, owner string, job Job, work re
 			return err
 		}
 	}
-	// note 路径无需 ASR：仅需结果文件落盘（Storage/FileRepo），不依赖 transcriber。
+	if job.Action == "transcribe" || job.Action == "full" {
+		if work.MusicURL == "" && len(work.MusicURLCandidates) == 0 {
+			return w.failed(job, owner, ErrBackgroundAudioUnavailable)
+		}
+		if musicErr != nil {
+			return w.failed(job, owner, musicErr)
+		}
+		if musicFile.ID == "" {
+			var err error
+			musicFile, err = w.downloadNoteMusic(ctx, job, work, now.Add(w.config.VideoRetention), now)
+			if err != nil {
+				return w.failed(job, owner, err)
+			}
+		}
+		if w.transcriber == nil {
+			return w.failed(job, owner, asr.ErrAuth)
+		}
+		additional := map[string]any{}
+		if mediaStats != nil {
+			additional["mediaDownload"] = mediaStats
+		}
+		completionMessage = strings.ReplaceAll(completionMessage, "文案生成完成", "背景音文案识别完成")
+		if err := w.transcriber.run(ctx, w.repo, job, owner, musicFile, additional, completionMessage); err != nil {
+			return w.failed(job, owner, err)
+		}
+		return nil
+	}
+	// 普通媒体下载仍以作品发布文案生成结果，不调用 ASR。
 	if err := w.repo.SetStage(ctx, job.ID, owner, "postprocessing", 90, "正在生成结果文件", now); err != nil {
 		return err
 	}
@@ -487,7 +516,7 @@ func (w *Worker) failedWith(job Job, owner, code, message string, cause error) e
 		}
 		return cause
 	}
-	if errors.Is(cause, asr.ErrAuth) || errors.Is(cause, asr.ErrBudgetExceeded) || errors.Is(cause, asr.ErrInputRejected) || errors.Is(cause, resolver.ErrInvalidShareLink) || errors.Is(cause, resolver.ErrWorkUnavailable) || errors.Is(cause, resolver.ErrVideoRequired) || errors.Is(cause, media.ErrTooLarge) {
+	if errors.Is(cause, asr.ErrAuth) || errors.Is(cause, asr.ErrBudgetExceeded) || errors.Is(cause, asr.ErrInputRejected) || errors.Is(cause, asr.ErrNoSpeech) || errors.Is(cause, ErrBackgroundAudioUnavailable) || errors.Is(cause, resolver.ErrInvalidShareLink) || errors.Is(cause, resolver.ErrWorkUnavailable) || errors.Is(cause, resolver.ErrVideoRequired) || errors.Is(cause, media.ErrTooLarge) {
 		return w.failPermanently(job, owner, code, message, cause)
 	}
 	if errors.Is(cause, media.ErrFFmpeg) && job.AttemptCount >= 2 {
@@ -531,6 +560,10 @@ func mediaError(err error) (string, string) {
 		return "ASR_BUDGET_EXCEEDED", "语音识别预算已达上限"
 	case errors.Is(err, asr.ErrFailed):
 		return "ASR_FAILED", "语音识别失败"
+	case errors.Is(err, asr.ErrNoSpeech):
+		return "ASR_NO_SPEECH", "未识别到可转写的语音"
+	case errors.Is(err, ErrBackgroundAudioUnavailable):
+		return "BACKGROUND_AUDIO_UNAVAILABLE", "该图文作品没有可提取的背景音"
 	case errors.Is(err, media.ErrFFmpeg):
 		return "FFMPEG_FAILED", "音频处理失败"
 	case errors.Is(err, media.ErrTooLarge):

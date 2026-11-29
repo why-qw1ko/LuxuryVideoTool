@@ -76,6 +76,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     private val submissionIdentity = SubmissionIdentity()
     private val adminMutationMutex = Mutex()
     private var epoch = 0L
+    private var shareTextRevision = 0L
     private var listGeneration = 0L
     private var adminGeneration = 0L
     private var detailGeneration = 0L
@@ -149,11 +150,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setShareText(text: String) {
+        shareTextRevision++
         mutableState.update { it.copy(shareText = text) }
     }
 
     fun acceptSharedText(text: String) {
         closeJob()
+        shareTextRevision++
         mutableState.update { it.copy(shareText = text, externalShareId = System.nanoTime()) }
     }
 
@@ -335,21 +338,26 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                         val cachedJob = known[job.id]
                         val needsCover = job.coverUrl.isBlank() && !cachedJob?.coverUrl.isNullOrBlank()
                         val needsType = job.workType.isBlank() && !cachedJob?.workType.isNullOrBlank()
-                        val resolved = if (!needsCover && !needsType) job else {
+                        val needsInputUrl = job.inputUrl.isBlank() && !cachedJob?.inputUrl.isNullOrBlank()
+                        val resolved = if (!needsCover && !needsType && !needsInputUrl) job else {
                             val cover = job.coverUrl.ifBlank { cachedJob?.coverUrl.orEmpty() }
                             val type = job.workType.ifBlank { cachedJob?.workType.orEmpty() }
+                            val inputUrl = job.inputUrl.ifBlank { cachedJob?.inputUrl.orEmpty() }
                             val cachedRaw = JSONObject(job.raw.toString())
-                            val work = cachedRaw.optJSONObject("work") ?: JSONObject().also { cachedRaw.put("work", it) }
-                            if (needsCover) work.put("coverPreviewUrl", cover)
-                            if (needsType) work.put("type", type)
-                            job.copy(coverUrl = cover, workType = type, raw = cachedRaw)
+                            if (needsCover || needsType) {
+                                val work = cachedRaw.optJSONObject("work") ?: JSONObject().also { cachedRaw.put("work", it) }
+                                if (needsCover) work.put("coverPreviewUrl", cover)
+                                if (needsType) work.put("type", type)
+                            }
+                            if (needsInputUrl) cachedRaw.put("inputUrl", inputUrl)
+                            job.copy(coverUrl = cover, workType = type, inputUrl = inputUrl, raw = cachedRaw)
                         }
                         if (cachedJob != null && cachedJob.updatedAt == resolved.updatedAt &&
                                 cachedJob.status == resolved.status && cachedJob.progress == resolved.progress &&
                                 cachedJob.statusMessage == resolved.statusMessage && cachedJob.action == resolved.action &&
                                 cachedJob.title == resolved.title && cachedJob.authorName == resolved.authorName &&
                                 cachedJob.createdAt == resolved.createdAt && cachedJob.coverUrl == resolved.coverUrl &&
-                                cachedJob.workType == resolved.workType) cachedJob else resolved
+                                cachedJob.workType == resolved.workType && cachedJob.inputUrl == resolved.inputUrl) cachedJob else resolved
                     }
                     if (append) (existingJobs + summaries).distinctBy { it.id } else summaries.distinctBy { it.id }
                 }
@@ -372,7 +380,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     store.loadJobCache().filter { job ->
                         val matchesStatus = status.isBlank() || job.status == status || (status == "processing" && !job.terminal)
                         val matchesAction = action.isBlank() || job.action == action || action == "transcription" && job.action in setOf("transcribe", "full")
-                        val matchesQuery = query.isBlank() || job.title.contains(query, true) || job.authorName.contains(query, true)
+                        val matchesQuery = query.isBlank() || job.id.contains(query, true) || job.title.contains(query, true) ||
+                            job.authorName.contains(query, true) || job.sourceUrl.contains(query, true) || job.inputUrl.contains(query, true)
                         matchesStatus && matchesAction && matchesQuery
                     }
                 }
@@ -392,9 +401,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         hotwords: String = "",
     ) {
         if (state.value.busy) return
-        val text = state.value.shareText.trim()
+        val originalText = state.value.shareText
+        val text = originalText.trim()
         if (text.isEmpty() || text.toByteArray(StandardCharsets.UTF_8).size > 4096) {
-            showError("请输入不超过 4096 字节的抖音分享文本。")
+            showError("请输入不超过 4096 字节的抖音链接或分享文本。")
             return
         }
         if (action !in setOf("info", "download", "transcribe", "full")) return
@@ -409,9 +419,21 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         if (asrProvider.isNotBlank() && action in setOf("transcribe", "full")) options.put("asrProvider", asrProvider)
         val body = JSONObject().put("shareText", text).put("action", action).put("options", options)
         val key = submissionIdentity.keyFor(body.toString())
+        val submissionEpoch = epoch
+        val submittedRevision = ++shareTextRevision
+        mutableState.update { it.copy(shareText = "") }
         launchRequest {
-            val result = guardedRequest("POST", "/api/v1/jobs", body, idempotencyKey = key)
-            val job = CaptureJob.parse(requireNotNull(result.optJSONObject("job")))
+            val result: JSONObject
+            val job: CaptureJob
+            try {
+                result = guardedRequest("POST", "/api/v1/jobs", body, idempotencyKey = key)
+                job = CaptureJob.parse(requireNotNull(result.optJSONObject("job")))
+            } catch (error: Exception) {
+                if (submissionEpoch == epoch && submittedRevision == shareTextRevision) {
+                    mutableState.update { it.copy(shareText = originalText) }
+                }
+                throw error
+            }
             submissionIdentity.clear()
             detailGeneration++
             detailPoll?.cancel()

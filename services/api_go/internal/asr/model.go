@@ -12,6 +12,7 @@ var (
 	ErrBudgetExceeded = errors.New("ASR budget exceeded")
 	ErrFailed = errors.New("ASR failed")
 	ErrInputRejected = errors.New("ASR input rejected")
+	ErrNoSpeech = errors.New("no speech detected")
 )
 
 type Segment struct { Index int `json:"index"`; StartMS int64 `json:"startMs"`; EndMS int64 `json:"endMs"`; Text string `json:"text"`; SpeakerID *int `json:"speakerId,omitempty"` }

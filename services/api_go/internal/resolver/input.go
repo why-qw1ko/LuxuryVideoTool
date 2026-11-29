@@ -11,6 +11,7 @@ var (
 	httpsURLPattern = regexp.MustCompile(`https://[^\s<>"'，。；！？、]+`)
 	workPathPattern = regexp.MustCompile(`^/(?:video|note|share/(?:video|note|slides))/(\d+)(?:/|$)`)
 	workPathPrefix  = regexp.MustCompile(`^/(?:video|note|share/(?:video|note|slides))(?:/|$)`)
+	workIDPattern   = regexp.MustCompile(`^\d+$`)
 )
 
 var allowedHosts = map[string]bool{
@@ -40,6 +41,11 @@ func ExtractInput(text string) (Input, error) {
 			} else {
 				input.WorkType = "video"
 			}
+		} else if modalID := u.Query().Get("modal_id"); modalID != "" && !workPathPrefix.MatchString(u.EscapedPath()) {
+			if !workIDPattern.MatchString(modalID) {
+				continue
+			}
+			input.WorkID, input.WorkType = modalID, "video"
 		} else if workPathPrefix.MatchString(u.EscapedPath()) || (strings.Trim(u.Path, "/") == "" && u.RawQuery == "") {
 			continue
 		}

@@ -138,8 +138,8 @@ fun CaptureScreen(state: CaptureUiState, vm: CaptureViewModel, onHistory: () -> 
                         }
                     }
                     ArcoInput(
-                        state.shareText, { clipboardEmpty = false; vm.setShareText(it) }, "分享链接或文本",
-                        hint = "在抖音中复制分享链接，粘贴到这里", lines = 4, enabled = !state.busy,
+                        state.shareText, { clipboardEmpty = false; vm.setShareText(it) }, "作品链接或分享文本",
+                        hint = "支持抖音分享文本、短链接和作品原链接", lines = 4, enabled = !state.busy,
                     )
                     val textBytes = state.shareText.toByteArray(Charsets.UTF_8).size
                     if (clipboardEmpty || textBytes > 3500) Row(Modifier.fillMaxWidth()) {
@@ -317,7 +317,7 @@ fun HistoryScreen(state: CaptureUiState, vm: CaptureViewModel) {
             }
             item {
                 Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ArcoInput(query, { query = it }, "搜索标题、作者或链接", Modifier.weight(1f), icon = "search", keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { vm.loadJobs(query = query) }))
+                    ArcoInput(query, { query = it }, "搜索编号、标题、作者或链接", Modifier.weight(1f), icon = "search", keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { vm.loadJobs(query = query) }))
                     ArcoIconButton("search", "搜索任务", enabled = !state.loading) { vm.loadJobs(query = query) }
                 }
             }

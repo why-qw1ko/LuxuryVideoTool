@@ -427,6 +427,7 @@ function enter(value){
   lastStatsSig='';lastAdminJobsSig='';
   adminStatsPending=null;
   archiveDownloads.clear();
+  archiveConfirmations.clear();
   videoPreviewURLs.clear();
   videoPreviewFailure=null;
   if(!$('#preview-modal').classList.contains('hidden')){
@@ -801,6 +802,7 @@ $('#admin-usage-form').addEventListener('submit',e=>{
 /* ---------- 新建任务 ---------- */
 let dailyUsageRequestId=0;
 let capturePermissions=null,captureUsageError=false,captureASR=null,captureCDKExhausted=false;
+let captureInputRevision=0;
 const captureModes=[['download','allowDownload'],['info','allowInfo'],['full','allowTranscribe']];
 function renderCaptureProvider(action){
   const canChoose=action==='full'&&captureASR?.allowUserSelection===true&&captureASR.providers.length>0;
@@ -830,7 +832,7 @@ function captureAction(){
 function renderCaptureAction(){
   const action=captureAction(),button=$('#submit-task');
   const needsProvider=action==='full'&&captureASR&&!captureASR.defaultProvider&&!$('#capture-asr-provider').value;
-  const hints={info:'仅获取作品信息。',full:'下载媒体并转写视频口播。',download:'下载媒体。图文作品保留原配文。'};
+  const hints={info:'仅获取作品信息。',full:'下载媒体，识别视频口播或图文背景音中的语音。',download:'下载媒体。图文作品保留原配文。'};
   const anyAllowed=capturePermissions&&adminUsagePermissionFields.some(name=>capturePermissions[name]);
   const hint=$('#capture-action-hint');
   const message=captureCDKExhausted?'CDK 任务次数已用完，请联系管理员。':needsProvider?'请选择转写服务商。':action?hints[action]:!capturePermissions?
@@ -892,6 +894,7 @@ async function refreshDailyUsage(){
 }
 
 $('#capture-usage-retry').addEventListener('click',refreshDailyUsage);
+$('#share-text').addEventListener('input',()=>{captureInputRevision++});
 $('#capture-asr-provider').addEventListener('change',renderCaptureAction);
 for(const [mode] of captureModes){
   $(`#capture-mode-${mode}`).addEventListener('change',renderCaptureAction);
@@ -901,21 +904,24 @@ $('#capture-form').addEventListener('submit',async e=>{
   const button=e.submitter||$('#submit-task');
   const action=captureAction();
   if(button.disabled||!action)return;
-  const shareText=$('#share-text').value.trim();
+  const input=$('#share-text'),submittedText=input.value,shareText=submittedText.trim();
   if(!shareText){$('#share-text').focus();return toast('请先粘贴抖音分享文本或作品链接','warning')}
   const epoch=sessionEpoch;
   const feedback=$('#capture-feedback');
   feedback.classList.remove('failed');
   feedback.textContent=action==='info'?'正在读取作品信息…':'正在提交任务…';
   button.disabled=true;button.setAttribute('aria-busy','true');
+  const revision=++captureInputRevision;
+  input.value='';
+  let accepted=false;
   try{
     const options={force:false,keepVideo:action==='full',languageHints:['zh','en'],hotwords:[]};
     const provider=$('#capture-asr-provider').value;
     if(action==='full'&&captureASR?.allowUserSelection&&captureASR.providers.includes(provider))options.asrProvider=provider;
     const data=await api('/api/v1/jobs',{method:'POST',headers:{'Idempotency-Key':uuidv4()},body:JSON.stringify({shareText,action,options})});
     if(epoch!==sessionEpoch||!session)return;
+    accepted=true;
     feedback.textContent='';
-    $('#share-text').value='';
     jobsPage=1;$('#query').value='';$('#status').value='';
     const job=data.job;
     if(job?.id)selectJob(job.id,job);
@@ -925,6 +931,7 @@ $('#capture-form').addEventListener('submit',async e=>{
     await loadJobs();
   }catch(err){
     if(epoch===sessionEpoch){
+      if(!accepted&&captureInputRevision===revision&&!input.value)input.value=submittedText;
       feedback.textContent=err.message;
       feedback.classList.add('failed');
       void refreshDailyUsage();
@@ -1530,6 +1537,7 @@ async function operateAdminJob(id,op){
   adminJobsMutation=request;
   try{
     if(op==='delete'&&!(await confirmDialog({title:'删除任务',message:'确认删除该任务及其文件？此操作不可撤销。',confirmText:'删除'})))return;
+    if(op==='cancel'&&!(await confirmDialog({title:'取消任务',message:'确认停止该任务？当前处理将中止，稍后可重试。',confirmText:'取消任务',danger:true})))return;
     if(!current()||!available())return;
     request.running=true;
     syncAdminJobsSelection();
@@ -2012,7 +2020,7 @@ function jobDetailHTML(job){
   const badges=[`<span class="badge badge-${tone}">${esc(statusLabels[job.status]||job.status)}</span>`,`<span class="badge badge-action">${esc(actionLabels[job.action]||job.action)}</span>`];
   const serviceNames={siliconflow_sensevoice:'硅基流动',aliyun_paraformer:'阿里云',deepseek_asr:'DeepSeek'};
   const transcriptionService=serviceNames[job.result?.asrProvider]||(job.asrProvider&&asrProviderNames[job.asrProvider]);
-  if(transcriptionService&&w.type!=='note')badges.push(`<span class="badge badge-muted" title="转写服务">${esc(transcriptionService)}</span>`);
+  if(transcriptionService)badges.push(`<span class="badge badge-muted" title="转写服务">${esc(transcriptionService)}</span>`);
   const noteImgs=w.images||[];
   if(w.type==='note')badges.push(`<span class="badge badge-note">${noteImgs.length>0&&noteImgs.every(img=>img.animatedUrl)?'动图作品':noteImgs.some(img=>img.animatedUrl)?'含动图':'图文作品'}</span>`);
 
@@ -2054,8 +2062,20 @@ function jobDetailHTML(job){
   if(terminal)taskOps.push(`<button type="button" data-op="delete" class="danger">${icon('trash',14)} 删除</button>`);
   const actionGroups=[viewOps,fileLinks,taskOps].filter(group=>group.length).map(group=>`<div class="action-group">${group.join('')}</div>`).join('');
 
-  const canonical=w.canonicalUrl?`<div class="canonical-row"><a href="${esc(w.canonicalUrl)}" target="_blank" rel="noopener">${icon('arrow-up-right',14)} 查看原作品</a></div>`:'';
-  const transcriptHeading=isNote?'图文配文':'视频文案';
+  let sourceURL='';
+  for(const candidate of [w.canonicalUrl,job.inputUrl]){
+    if(!candidate)continue;
+    try{
+      const url=new URL(candidate);
+      if(url.protocol!=='https:'||url.username||url.password||!['douyin.com','www.douyin.com','v.douyin.com','iesdouyin.com','www.iesdouyin.com'].includes(url.hostname.toLowerCase().replace(/\.$/,'')))continue;
+      sourceURL=url.href;break;
+    }catch{}
+  }
+  const canonical=sourceURL?`<div class="canonical-row"><div class="canonical-head"><span>原链接</span><button type="button" class="copy-btn" data-copy data-copy-text="${esc(sourceURL)}" title="复制原链接">${icon('copy',13)} 复制</button></div><a href="${esc(sourceURL)}" target="_blank" rel="noopener noreferrer">${icon('arrow-up-right',14)} <span>${esc(sourceURL)}</span></a></div>`:'';
+  const hasTranscription=!!job.result?.asrProvider;
+  const transcriptHeading=isNote?(hasTranscription?'背景音文案':'发布文案'):'视频文案';
+  const publication=isNote&&hasTranscription&&w.description?`<section class="detail-section"><div class="section-head"><h3>${icon('file-text',14)} 发布文案</h3><button type="button" class="copy-btn" data-copy title="复制发布文案">${icon('copy',13)} 复制</button></div><div class="result">${esc(w.description)}</div></section>`:'';
+  const legacyTranscription=isNote&&job.status==='completed'&&['full','transcribe'].includes(job.action)&&!hasTranscription?'<p class="status-msg">该历史任务仅保存发布文案，未识别背景音。请新建“下载并转写”任务。</p>':'';
   const transcript=text?`<section class="detail-section"><div class="section-head"><h3>${icon('file-text',14)} ${transcriptHeading}</h3><button type="button" class="copy-btn" data-copy title="复制全部文案">${icon('copy',13)} 复制</button></div><div class="result">${esc(text)}</div></section>`:'';
 
   // 画廊只加载静态缩略图，原图和动图在打开预览时加载。
@@ -2089,8 +2109,8 @@ function jobDetailHTML(job){
   const musicRow=isNote&&music.url?`<div class="music-row"><span class="music-info">${icon('music',13)} <span>${esc(music.title||'背景音乐')}${music.artist?' · '+esc(music.artist):''}</span></span><button type="button" class="music-toggle" data-op="music" data-music="${esc(music.source)}" data-play-url="${esc(music.url)}" data-fallback="${esc(music.fallback)}">${icon('play',13)} 播放音乐</button></div>`:'';
   const hasMedia=cover||w.authorName||metas.length;
   const mediaBlock=isNote
-    ?(noteGallery||zipLink||musicRow?`<div class="detail-media no-cover">${noteGallery}${mediaSummary}${musicRow}${metas.length?`<div class="detail-meta">${metas.join('')}</div>`:''}${canonical}${zipLink}</div>`:'')
-    :(hasMedia?`<div class="detail-media${cover?'':' no-cover'}">${cover}<div class="detail-side">${metas.length?`<div class="detail-meta">${metas.join('')}</div>`:''}${canonical}</div></div>`:'');
+    ?(noteGallery||zipLink||musicRow?`<div class="detail-media no-cover">${noteGallery}${mediaSummary}${musicRow}${metas.length?`<div class="detail-meta">${metas.join('')}</div>`:''}${zipLink}</div>`:'')
+    :(hasMedia?`<div class="detail-media${cover?'':' no-cover'}">${cover}<div class="detail-side">${metas.length?`<div class="detail-meta">${metas.join('')}</div>`:''}</div></div>`:'');
 
   const retentionNote=mediaExpiry&&!expired?`<p class="retention-note">${icon('info',13)} 服务器媒体保留至 ${fmtDate(mediaExpiry)}，到期后自动清理。删除任务也会删除服务器媒体。</p>`:'';
 
@@ -2098,6 +2118,7 @@ function jobDetailHTML(job){
     <div class="detail-head"><div><h2>${esc(title)}</h2><div class="badges">${badges.join('')}</div></div><span class="job-time" title="${esc(new Date(job.createdAt).toLocaleString())}">${fmtDate(job.createdAt)}</span></div>
     ${expiredNotice}
     ${mediaBlock}
+    ${canonical}
     ${tags?`<div class="tags">${tags}</div>`:''}
     ${actionGroups?`<div class="actions">${actionGroups}</div>`:''}
     ${previewAttrs?`<div class="detail-notice${previewFailed?'':' hidden'}" data-video-notice="${esc(videoFile.id)}" role="status">${icon('info',16)}<span>视频暂时无法播放，可稍后重试。</span></div>`:''}
@@ -2105,7 +2126,9 @@ function jobDetailHTML(job){
     ${error}
     ${progressBlock}
     ${statusText?`<p class="status-msg">${esc(statusText)}</p>`:''}
+    ${publication}
     ${transcript}
+    ${legacyTranscription}
   </article>`;
 }
 
@@ -2151,7 +2174,7 @@ function handleContentClick(e){
     openPreview(detail?.dataset.job,btn.dataset.fid,btn.dataset.name,btn.dataset.preview,btn);
     return;
   }
-  if(btn.dataset.op==='archive'){e.preventDefault();downloadArchive(btn.closest('[data-archive-download]').dataset.archiveDownload,btn.dataset.name,adminMode);return}
+  if(btn.dataset.op==='archive'){e.preventDefault();requestArchiveDownload(btn.closest('[data-archive-download]').dataset.archiveDownload,btn.dataset.name,adminMode);return}
   if(btn.hasAttribute('data-file')){e.preventDefault();download(btn);return}
   if(btn.hasAttribute('data-copy')){e.preventDefault();e.stopPropagation();copyText(btn);return}
   if(btn.dataset.op){const job=btn.closest('[data-job]');if(job)operate(job.dataset.job,btn.dataset.op)}
@@ -2281,6 +2304,7 @@ async function operate(id,op){
   const base=`/api/v1/jobs/${encodeURIComponent(id)}`;
   try{
     if(op==='delete'&&!(await confirmDialog({title:'删除任务',message:'确认删除该任务及其文件？此操作不可撤销。',confirmText:'删除'})))return;
+    if(op==='cancel'&&!(await confirmDialog({title:'取消任务',message:'确认停止该任务？当前处理将中止，稍后可重试。',confirmText:'取消任务',danger:true})))return;
     if(!current())return;
     const data=await api(base+(op==='delete'?'':`/${op}`),{method:op==='delete'?'DELETE':'POST'});
     if(!current())return;
@@ -2314,14 +2338,16 @@ function isWeChat(){return /MicroMessenger/i.test(navigator.userAgent||'')}
 // 打包下载交给浏览器接收，页面只报告准备和移交状态；下载百分比以浏览器下载列表为准。
 const ARCHIVE_RETRY_DELAY_MS=5000;
 const archiveDownloads=new Map();
+const archiveConfirmations=new Set();
 function archiveDownloadKey(jobId){return `${session?.user?.id||''}:${jobId}`}
 function archiveDownloadView(jobId,label='打包下载全部'){
   const state=archiveDownloads.get(archiveDownloadKey(jobId));
+  const confirming=archiveConfirmations.has(archiveDownloadKey(jobId));
   const busy=state?.phase==='preparing';
   const submitted=state?.phase==='submitted';
-  const locked=busy||(submitted&&Date.now()<state.retryAt);
-  const buttonLabel=busy?'正在准备下载…':submitted?(locked?'下载请求已提交':'重新下载'):state?.phase==='error'?'重试打包下载':label;
-  const message=busy?'正在准备下载，请稍候…':submitted?'已交给浏览器下载，请在浏览器的下载列表查看进度、速度和剩余时间。':state?.message||'下载进度会显示在浏览器的下载列表中。';
+  const locked=confirming||busy||(submitted&&Date.now()<state.retryAt);
+  const buttonLabel=confirming?'等待确认…':busy?'正在准备下载…':submitted?(locked?'下载请求已提交':'重新下载'):state?.phase==='error'?'重试打包下载':label;
+  const message=confirming?'确认后将打包下载已保存的配图和动图。':busy?'正在准备下载，请稍候…':submitted?'已交给浏览器下载，请在浏览器的下载列表查看进度、速度和剩余时间。':state?.message||'下载进度会显示在浏览器的下载列表中。';
   return {busy,locked,label:buttonLabel,message};
 }
 function archiveDownloadHTML(jobId,name,label='打包下载全部'){
@@ -2348,6 +2374,21 @@ function archiveDownloadSessionCurrent(key,state,userId){
   if(session?.user?.id===userId)return true;
   if(!session){enter(null);toast('登录已过期，请重新登录','error')}
   return false;
+}
+async function requestArchiveDownload(jobId,name,inAdmin=false){
+  if(archiveDownloadView(jobId).locked)return;
+  const epoch=sessionEpoch,userId=session?.user?.id;
+  if(!userId){toast('登录已过期，请重新登录','error');return}
+  const key=archiveDownloadKey(jobId);
+  archiveConfirmations.add(key);
+  updateArchiveDownloadUI();
+  let confirmed=false;
+  try{
+    confirmed=await confirmDialog({title:'打包下载配图',message:`将当前任务已保存的配图和动图打包为 ZIP 文件${name?`（${name}）`:''}，由浏览器下载。未保存或已过期的媒体不会包含在内。`,confirmText:'打包下载',danger:false});
+  }finally{
+    if(epoch===sessionEpoch){archiveConfirmations.delete(key);updateArchiveDownloadUI()}
+  }
+  if(confirmed&&epoch===sessionEpoch&&session?.user?.id===userId&&(!inAdmin||session.user.role==='admin'))return downloadArchive(jobId,name,inAdmin);
 }
 async function downloadArchive(jobId,name,inAdmin=false){
   if(archiveDownloadView(jobId).locked)return;
@@ -2423,7 +2464,7 @@ async function writeClipboardText(text){
 }
 async function copyText(btn){
   const section=btn.closest('.detail-section')||btn.closest('.result-details');
-  const text=(section&&section.querySelector('.result')||{}).textContent||'';
+  const text=btn.dataset.copyText??(section&&section.querySelector('.result')||{}).textContent??'';
   try{await writeClipboardText(text)}
   catch{toast('复制失败，请检查浏览器的剪贴板权限','error');return}
   btn.innerHTML=icon('check',13)+' 已复制';btn.classList.add('copied');

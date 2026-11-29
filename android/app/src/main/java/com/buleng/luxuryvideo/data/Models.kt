@@ -116,11 +116,13 @@ data class CaptureJob(
     val errorMessage: String = "",
     val mediaExpiresAt: String = "",
     val asrProvider: String = "",
+    val inputUrl: String = "",
     val raw: JSONObject = JSONObject(),
 ) {
     val terminal: Boolean get() = status in setOf("completed", "failed", "cancelled")
     val canCancel: Boolean get() = !terminal
     val canRetry: Boolean get() = status == "failed" || status == "cancelled"
+    val sourceUrl: String get() = canonicalUrl.ifBlank { inputUrl }
     val music: JobMusic get() = JobMusic.parse(raw.optJSONObject("music"), files, raw.optJSONObject("work") ?: JSONObject())
     val mediaRetentionExpiresAt: String
         get() = (sequenceOf(mediaExpiresAt) + files.asSequence()
@@ -161,6 +163,7 @@ data class CaptureJob(
                 errorMessage = error.text("message"),
                 mediaExpiresAt = json.text("mediaExpiresAt"),
                 asrProvider = result.text("asrProvider").ifBlank { json.text("asrProvider") },
+                inputUrl = json.text("inputUrl"),
                 raw = json,
             )
         }

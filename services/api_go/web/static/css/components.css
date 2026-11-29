@@ -144,7 +144,9 @@ select:disabled{color:var(--text-tertiary);background-color:var(--input);backgro
 .tags{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}
 .tag{display:inline-flex;align-items:center;min-height:24px;font-size:12px;font-weight:500;color:var(--primary);background:var(--primary-light);padding:2px 10px;border-radius:var(--radius)}
 .canonical-row{margin-top:12px;font-size:13px}
-.canonical-row a{color:var(--primary);text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+.canonical-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;color:var(--text-secondary)}
+.canonical-row a{color:var(--primary);text-decoration:none;display:inline-flex;align-items:flex-start;gap:5px;max-width:100%;overflow-wrap:anywhere}
+.canonical-row a svg{flex-shrink:0;margin-top:3px}
 .canonical-row a:hover{text-decoration:underline}
 .progress-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin:16px 0 8px}
 .progress-row span{font-size:12px;font-weight:500;color:var(--text-secondary);font-variant-numeric:tabular-nums}

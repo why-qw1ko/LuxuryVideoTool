@@ -54,7 +54,8 @@ function harness(code = listCode) {
     adminUsers: [], lastAdminJobsSig: '', adminDetailLoadId: 0, adminDetailSig: '', adminMode: false,
     selectedId: null, currentJob: null, currentView: 'new', detailSig: '',
     taskMusic: {jobId: null}, adminOpen: false, videoPreviewURLs: new Map(), videoPreviewFailure: null,
-    AbortController, URLSearchParams, setTimeout, clearTimeout, $: node, innerWidth: 900, innerHeight: 640,
+    AbortController, URL, URLSearchParams, setTimeout, clearTimeout, $: node, innerWidth: 900, innerHeight: 640,
+    archiveConfirmations: {clear() {}}, confirmDialog: async () => true,
     window: {addEventListener() {}},
     document: {
       hidden: false, listeners: {},
@@ -462,6 +463,7 @@ test('在搜索结果或后续页创建任务，立即展示新详情并重置�
   const button = h.node('#submit-task');
   const pending = h.node('#capture-form').listeners.submit({preventDefault() {}, submitter: button});
   assert.equal(button.disabled, true);
+  assert.equal(h.node('#share-text').value, '');
   assert.equal(JSON.parse(h.requests[0].options.body).shareText, 'https://www.douyin.com/video/123');
   h.requests[0].resolve({job: job('created')});
   await tick();
@@ -495,8 +497,117 @@ test('空白分享内容不创建任务；无 submitter 的提交可正常使用
   assert.equal(h.node('#submit-task').disabled, true);
   h.requests[0].reject(new Error('服务暂不可用'));
   await pending;
+  assert.equal(h.node('#share-text').value, 'https://v.douyin.com/example');
   assert.equal(h.node('#submit-task').disabled, false);
   assert.equal(h.node('#capture-feedback').textContent, '服务暂不可用');
+});
+
+test('提交立即清空草稿，成功或失败均不覆盖等待期间的新输入', async () => {
+  for (const fails of [false, true]) {
+    const h = harness(captureCode);
+    h.context.applyCapturePermissions(allCapturePermissions);
+    h.context.selectJob = () => {};
+    h.context.loadJobs = async () => {};
+    const input = h.node('#share-text');
+    input.value = '  https://v.douyin.com/first  ';
+    const pending = h.node('#capture-form').listeners.submit({preventDefault() {}});
+    assert.equal(input.value, '');
+    input.value = 'https://v.douyin.com/next';
+    input.listeners.input();
+    if (fails) h.requests[0].reject(new Error('网络失败'));
+    else h.requests[0].resolve({job: job('created')});
+    await pending;
+    assert.equal(input.value, 'https://v.douyin.com/next');
+  }
+});
+
+test('失败仅恢复未编辑的原稿，用户主动清空、切换账号或受理后刷新失败都不回填', async () => {
+  for (const scenario of ['untouched', 'edited-empty', 'session', 'accepted']) {
+    const h = harness(captureCode);
+    h.context.applyCapturePermissions(allCapturePermissions);
+    h.context.selectJob = () => {};
+    h.context.loadJobs = async () => { throw new Error('刷新列表失败'); };
+    const input = h.node('#share-text'), original = '  https://v.douyin.com/first  ';
+    input.value = original;
+    const pending = h.node('#capture-form').listeners.submit({preventDefault() {}});
+    if (scenario === 'edited-empty') input.listeners.input();
+    if (scenario === 'session') h.context.enter({user: {id: 'next'}});
+    if (scenario === 'accepted') h.requests[0].resolve({job: job('created')});
+    else h.requests[0].reject(new Error('提交失败'));
+    await pending;
+    assert.equal(input.value, scenario === 'untouched' ? original : '');
+  }
+});
+
+test('原链接独立展示完整地址并支持复制，拒绝非抖音及脚本地址', async () => {
+  const code = section('function jobDetailHTML(', 'function renderDetail(');
+  const h = harness(code);
+  Object.assign(h.context, {
+    actionLabels: {}, statusLabels: {}, statusTone: {},
+    stripHashtags: title => title || '', fmtDate: () => '', fmtDuration: () => '',
+    icon: name => name, previewUsable: () => false, taskMusicSource: () => ({}),
+    fileExpired: () => false,
+  });
+  const inputUrl = 'https://www.douyin.com/video/123?x=1&y=2';
+  const data = {...job('failed'), status: 'failed', inputUrl};
+  let html = h.context.jobDetailHTML(data);
+  assert.match(html, /原链接/);
+  assert.ok(html.includes(inputUrl));
+  assert.ok(html.includes(`data-copy-text="${inputUrl}"`));
+  assert.doesNotMatch(html, /detail-media/);
+  for (const canonicalUrl of ['javascript:alert(1)', 'https://douyin.com.evil.test/video/123', 'https://user:password@www.douyin.com/video/123']) {
+    html = h.context.jobDetailHTML({...data, inputUrl: '', work: {canonicalUrl}});
+    assert.doesNotMatch(html, /canonical-row|data-copy-text/);
+  }
+  const copied = [];
+  vm.runInContext(section('async function copyText(', '/* ---------- 当前任务音乐 ---------- */'), h.context);
+  h.context.writeClipboardText = async text => copied.push(text);
+  const button = {dataset: {copyText: inputUrl}, closest: () => null, classList: {add() {}, remove() {}}};
+  await h.context.copyText(button);
+  assert.deepEqual(copied, [inputUrl]);
+});
+
+test('图文真实背景音和发布文案分段，旧任务仍明确标为仅发布文案', () => {
+  const h = harness(section('function jobDetailHTML(', 'function renderDetail('));
+  Object.assign(h.context, {
+    actionLabels: {}, statusLabels: {}, statusTone: {}, stripHashtags: title => title || '',
+    fmtDate: () => '', fmtDuration: () => '', icon: name => name,
+    previewUsable: () => false, taskMusicSource: () => ({}), fileExpired: () => false,
+  });
+  const data = {...job('note'), status: 'completed', action: 'full',
+    work: {type: 'note', description: '相同内容'},
+    result: {normalizedText: '相同内容', asrProvider: 'siliconflow_sensevoice'}};
+  let html = h.context.jobDetailHTML(data);
+  assert.match(html, /发布文案/);
+  assert.match(html, /背景音文案/);
+  assert.equal(html.match(/class="result">相同内容/g)?.length, 2);
+  assert.doesNotMatch(html, /未识别背景音/);
+  delete data.result.asrProvider;
+  html = h.context.jobDetailHTML(data);
+  assert.match(html, /发布文案/);
+  assert.match(html, /该历史任务仅保存发布文案，未识别背景音/);
+  assert.doesNotMatch(html, /> 背景音文案/);
+});
+
+test('单任务取消在个人与管理员入口都先确认，拒绝或换账号不发请求', async () => {
+  const code = adminListCode + adminJobActionsCode + section('const personalJobMutations=', '// 签名预览地址带 expires');
+  for (const admin of [false, true]) {
+    for (const scenario of ['decline', 'session']) {
+      const h = harness(code);
+      Object.assign(h.context, {adminMode: admin, adminOpen: admin, adminCurrentView: 'detail', currentJob: job('task-1')});
+      h.context.session.user.role = 'admin';
+      let confirm;
+      const confirmations = [];
+      h.context.confirmDialog = options => { confirmations.push(options); return new Promise(resolve => { confirm = resolve; }); };
+      const pending = h.context.operate('task-1', 'cancel');
+      assert.equal(confirmations[0].title, '取消任务');
+      assert.equal(h.requests.length, 0);
+      if (scenario === 'session') h.context.enter({user: {id: 'next', role: 'admin'}});
+      confirm(scenario === 'session');
+      await pending;
+      assert.equal(h.requests.length, 0);
+    }
+  }
 });
 
 function selectCaptureMode(h, selected) {
@@ -829,6 +940,7 @@ test('后台详情取消或重试后，立即刷新详情而非只更新隐藏�
     h.context.viewAdminJob = async (id, refresh) => { h.context.refreshCall = {id, refresh}; };
     h.context.loadAdminJobs = () => { throw new Error('详情操作不应只刷新隐藏列表'); };
     const pending = h.context.operate('task-1', operation);
+    await tick();
     assert.equal(h.requests[0].url, `/api/v1/admin/jobs/task-1/${operation}`);
     h.requests[0].resolve({job: {...job('task-1'), status: 'cancelled'}});
     await pending;
@@ -1738,6 +1850,7 @@ test('个人任务确认和刷新期间切换账号均不会继续旧操作', as
   let finishRefresh;
   refresh.context.loadJobs=()=>new Promise(resolve=>{finishRefresh=resolve;});
   const cancelling=refresh.context.operate('old-job','cancel');
+  await tick();
   refresh.requests[0].resolve({});
   await tick();
   refresh.context.enter({user:{id:'next-user'}});
